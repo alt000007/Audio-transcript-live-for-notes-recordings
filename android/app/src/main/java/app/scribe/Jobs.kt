@@ -156,6 +156,12 @@ class Job(val id: String, val createdAt: Long) {
     var appliedName = ""
     /** The phone's copy should be renamed to [title] but has not been yet. */
     var renamePending = false
+    /**
+     * A named copy Scribe saved in Recordings/Scribe/<subject>/, for
+     * recordings it cannot rename where they are (Xiaomi's Recorder keeps
+     * its files where no other app may touch them).
+     */
+    var copyUri = ""
 
     val chunks = ArrayList<Chunk>()
 
@@ -187,7 +193,7 @@ class Job(val id: String, val createdAt: Long) {
         .put("mediaUri", mediaUri).put("recordedAt", recordedAt)
         .put("naming", naming).put("subject", subject).put("theme", theme).put("number", number)
         .put("title", title).put("originalName", originalName).put("appliedName", appliedName)
-        .put("renamePending", renamePending)
+        .put("renamePending", renamePending).put("copyUri", copyUri)
         .put("chunks", JSONArray().apply { chunks.forEach { put(it.toJson()) } })
 
     /** What the page needs to draw the list — no transcript text. */
@@ -237,6 +243,7 @@ class Job(val id: String, val createdAt: Long) {
             originalName = o.optString("originalName")
             appliedName = o.optString("appliedName")
             renamePending = o.optBoolean("renamePending")
+            copyUri = o.optString("copyUri")
             val arr = o.optJSONArray("chunks") ?: JSONArray()
             for (i in 0 until arr.length()) chunks.add(Chunk.fromJson(arr.getJSONObject(i)))
         }
@@ -389,11 +396,17 @@ class JobStore(val root: File) {
         val segs = job.chunks.sortedBy { it.index }.flatMap { chunkSegments(job, it.index) }
         writeAtomic(resultFile(job), JSONObject()
             .put("segments", JSONArray().apply { segs.forEach { put(it.toJson()) } }).toString())
-        if (!keepAudio) {
-            source(job).delete()
-            job.chunks.forEach { c -> chunkAudio(job, c).takeIf { it.name != source(job).name }?.delete() }
-        }
+        if (!keepAudio) dropAudioLocked(job)
         writeJob(job)
+    }
+
+    /** Deletes the copied audio and its prepared pieces; the transcript stays. */
+    @Synchronized
+    fun dropAudio(job: Job) = dropAudioLocked(job)
+
+    private fun dropAudioLocked(job: Job) {
+        source(job).delete()
+        job.chunks.forEach { c -> chunkAudio(job, c).takeIf { it.name != source(job).name }?.delete() }
     }
 
     private fun writeJob(job: Job) {

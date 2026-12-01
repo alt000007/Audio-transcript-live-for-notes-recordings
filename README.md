@@ -51,28 +51,41 @@ Rate limits and dropped connections are waits, never failures.
 
 ### Organising every recording on the phone
 
-Settings › **Organise my recordings**:
+Settings › **Organise my recordings** › turn on **Name my recordings by
+subject and theme**.
 
-1. Tap *Show the folders on this phone* and tick your recorder's folder
-   (on a Xiaomi it is usually `MIUI/sound_recorder/`; it is ticked for you
-   when it looks like one). It shows how many recordings are there, how many
-   hours, and how long the free plan needs for them.
-2. Turn on **Transcribe and name all my recordings automatically**.
+**From Xiaomi's Recorder** (the usual case): since Android 11, Recorder keeps
+its recordings in its own private folder (`Android/data/com.android.soundrecorder`),
+which Android does not let any other app open — not Scribe, not even a file
+manager, not even with "all files access". So Scribe cannot find them by itself
+or rename them there. Send them instead: in Recorder, tap and hold a recording
+› **Select all** › **Share** › **Scribe**. Every file is copied in and queued;
+anything already transcribed is recognised by its content and skipped (one
+message for the lot), so share everything again whenever you have new ones.
+Scribe checks free space before each copy and stops short of filling the phone.
 
-Every recording in those folders goes into the queue, oldest first, and so
-does each new one you make: Scribe notices it within seconds while it is open,
-and Android wakes it when it is closed. (If Android will not let it start in
-the background, a notification offers to start with one tap.) Recordings are
-read from the phone only when their turn comes, so a backlog takes no extra
-space. A recording you already shared to Scribe is recognised and not done
-twice.
+To get **named audio files** on the phone, also turn on **Save a named copy**:
+each recording is copied to `Recordings/Scribe/<subject>/<name>.m4a` (Android
+11 and older: `Music/Scribe/…`), and renamed or moved when its number or
+subject changes. Recorder's own list keeps its own names.
+
+**From a recorder that saves to an ordinary folder**: open *A recorder that
+saves to an ordinary folder?*, tick its folder and turn on **Transcribe every
+recording in these folders automatically**. Every recording there is queued,
+oldest first, new ones included: Scribe notices them within seconds while it
+is open, and Android wakes it when it is closed (if Android will not let it
+start in the background, a notification offers a one-tap start). These are
+read only when their turn comes, so a backlog takes no extra space, and the
+files themselves can be renamed (see below).
 
 When a recording is transcribed, Groq's free chat model reads a sample of the
 transcript and gives it a **subject** and a **theme**, and it is named
 `{subject} {n} - {theme}`, e.g. `Storia 03 - La rivoluzione francese`:
 
 - `{n}` is its place among that subject's recordings, **in the order they
-  were recorded** (taken from the date in the file name, or the file's date).
+  were recorded**: from the date in the file name (`28-02-2026 11.02`,
+  `2026-02-28 11-02`, `20260228_1102` …), else the file's date if the sharing
+  app gives it, else the order they were shared in.
   If an older recording is named later, the others move up one. Numbers are
   zero-padded (`03`, `12`) so a list sorted by name is also in order.
 - Give **My subjects** (e.g. `Storia, Filosofia, Matematica`) to make every
@@ -83,7 +96,7 @@ transcript and gives it a **subject** and a **theme**, and it is named
 The names appear in **Your recordings**, which now has a button per subject
 showing that subject's recordings in order.
 
-**Renaming the files themselves** (on by default): Android only lets an app
+**Renaming the files themselves** (folder recorders only; on by default): Android only lets an app
 rename another app's recordings with permission. Either tap **Rename** on the
 banner in Notes, and Android asks once for the whole batch, or tap **Rename
 without asking each time** and allow *All files access*, and files are renamed

@@ -123,9 +123,30 @@ await page.route('https://appassets.androidplatform.net/**', (r) => r.fulfill({ 
 await page.goto('https://appassets.androidplatform.net/assets/index.html', { waitUntil: 'domcontentloaded' })
 const assert = (c, m) => { if (!c) errs.push('ASSERT: ' + m) }
 
-// 1. Settings: folders, the recorder's pre-ticked, estimate, preview
+// 0. Share-first: naming is the main switch, explained for Xiaomi's Recorder
 await page.tap('#tab-set')
 assert(!(await page.locator('#org-card').isHidden()), 'organise card hidden in the app')
+const help = (await page.textContent('#org-card')).replace(/\s+/g, ' ')
+assert(/private folder/.test(help) && /Select all › Share › Scribe/.test(help), 'Recorder sharing instructions missing')
+assert(await page.locator('#org-copies').isDisabled(), 'copies should need naming on')
+await page.locator('#org-name').check()
+await page.locator('#org-copies').check()
+let sentName = JSON.parse(calls.filter((c) => c.startsWith('organise:')).pop().slice(9))
+console.log('0. naming on, copies on:', JSON.stringify({ name: sentName.name, copies: sentName.copies, auto: sentName.auto }))
+assert(sentName.name && sentName.copies && !sentName.auto, 'naming/copies not sent')
+await page.locator('#org-name').uncheck()
+sentName = JSON.parse(calls.filter((c) => c.startsWith('organise:')).pop().slice(9))
+assert(!sentName.name && !sentName.copies, 'turning naming off should turn copies off')
+// A whole recorder shared again: one message, not dozens
+await page.evaluate(() => { for (let i = 0; i < 30; i++) window.__scribeDuplicate('Rec ' + i + '.m4a', 'x' + i, 'done') })
+await page.waitForTimeout(1600)
+const dupBanners = await page.locator('#alerts .banner').allTextContents()
+const dupMsg = dupBanners.filter((t) => /already/.test(t))
+console.log('   30 duplicates →', dupMsg.length, 'message:', dupMsg[0]?.replace(/\s+/g, ' ').slice(0, 80))
+assert(dupMsg.length === 1 && /30 of the shared files/.test(dupMsg[0]), 'duplicates not batched')
+
+// 1. Folder section: the recorder's folder pre-ticked, estimate, preview
+await page.locator('#org-folder-details summary').tap()
 await page.tap('#org-load')
 await page.waitForSelector('#org-folders [data-folder]')
 const ticked = await page.locator('#org-folders [data-folder]:checked').evaluateAll((els) => els.map((e) => e.dataset.folder))
@@ -174,7 +195,8 @@ await page.tap('#rename-now')
 await page.waitForFunction(() => document.getElementById('rename-banner').hidden, null, { timeout: 3000 })
 assert(calls.includes('rename:false'), 'rename not requested')
 await page.tap('#tab-set')
-await page.waitForSelector('#org-restore:not([hidden])')
+await page.waitForSelector('#org-restore:not([hidden])', { state: 'attached' })
+if (!(await page.evaluate(() => document.getElementById('org-folder-details').open))) await page.locator('#org-folder-details summary').tap()
 page.once('dialog', (d) => d.accept())
 await page.tap('#org-restore')
 await page.waitForTimeout(200)

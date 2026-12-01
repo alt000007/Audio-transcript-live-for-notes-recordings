@@ -39,7 +39,7 @@ interface PostProcessor {
     fun process(job: Job)
 }
 
-class QueueSettings(
+data class QueueSettings(
     /** Files worked on at the same time. */
     val filesAtOnce: Int = 2,
     /** Pieces transcribing at the same time, across all files. */

@@ -54,6 +54,18 @@ object Naming {
      * 10.15" — which survives copying and moving where file dates do not.
      */
     fun dateFromName(name: String): Long? {
+        // Day first, as Xiaomi's Recorder writes it in Italian: "28-02-2026 11.02".
+        // Tried first: read year-first, "2026 11.02" would pass for 2 November.
+        Regex("(?<!\\d)([0-3]\\d)[-_.]([01]\\d)[-_.](20\\d\\d)(?:[-_. T]+([0-2]\\d)[-_.:h]([0-5]\\d)(?:[-_.:]([0-5]\\d))?)?")
+            .find(name)?.let { d ->
+                val (day, mo, y) = Triple(d.groupValues[1].toInt(), d.groupValues[2].toInt(), d.groupValues[3].toInt())
+                if (mo in 1..12 && day in 1..31) {
+                    val c = Calendar.getInstance()
+                    c.clear()
+                    c.set(y, mo - 1, day, d.groupValues[4].toIntOrNull() ?: 0, d.groupValues[5].toIntOrNull() ?: 0, d.groupValues[6].toIntOrNull() ?: 0)
+                    return c.timeInMillis
+                }
+            }
         val m = Regex("(20\\d\\d)[-_. ]?([01]\\d)[-_. ]?([0-3]\\d)(?:[-_. T]+([0-2]\\d)[-_.:h ]?([0-5]\\d)(?:[-_.:m ]?([0-5]\\d))?)?")
             .find(name) ?: return null
         val (y, mo, d) = Triple(m.groupValues[1].toInt(), m.groupValues[2].toInt(), m.groupValues[3].toInt())

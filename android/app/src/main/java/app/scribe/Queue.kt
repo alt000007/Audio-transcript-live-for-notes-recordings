@@ -1,5 +1,6 @@
 package app.scribe
 
+import android.content.ContentValues
 import android.content.Context
 import android.database.ContentObserver
 import android.net.Uri
@@ -55,7 +56,16 @@ object Queue {
     /* ── organising the phone's recordings ── */
 
     class Organise(
-        /** Transcribe and name every recording in [folders], including new ones as they appear. */
+        /**
+         * Name every transcribed recording by subject and theme — shared ones
+         * included. This is the main switch: Xiaomi's Recorder keeps its files
+         * where no other app can see them, so for most people recordings
+         * arrive by sharing, not by scanning a folder.
+         */
+        val name: Boolean = false,
+        /** Save a named copy of each shared recording in Recordings/Scribe/<subject>/. */
+        val copies: Boolean = false,
+        /** Also transcribe every recording in [folders], including new ones as they appear. */
         val auto: Boolean = false,
         val folders: List<String> = emptyList(),
         /** The user's own subject list; when set, every recording goes into one of these. */
@@ -75,7 +85,7 @@ object Queue {
 
     /** Names each finished file by subject and theme, and renumbers its subject. */
     private val organiser = object : PostProcessor {
-        override fun enabled() = organise.auto
+        override fun enabled() = organise.name || organise.auto
         override fun unavailable() = classifier.unavailable()
         override fun process(job: Job) {
             val text = store.segments(job).joinToString(" ") { it.text }
@@ -99,7 +109,101 @@ object Queue {
             }
             Diag.log("naming", "${job.name} -> ${job.title}")
             renameWithoutAsking()
+            if (organise.copies) {
+                syncCopies()
+                // Library recordings get no copy (they can be renamed where
+                // they are), so nothing was waiting on their audio.
+                if (job.mediaUri.isNotEmpty() && !settings.keepAudio) store.dropAudio(job)
+            }
         }
+    }
+
+    /* ── named copies, for recordings that cannot be renamed where they are ── */
+
+    /** Where a subject's copies go. "Recordings" only exists for audio from Android 12. */
+    private fun copyFolder(subject: String): String {
+        val top = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) "Recordings" else "Music"
+        return "$top/Scribe/${Naming.fileSafe(subject).ifEmpty { "Altro" }}/"
+    }
+
+    private fun isOwnCopyFolder(folder: String) =
+        folder.startsWith("Recordings/Scribe/") || folder.startsWith("Music/Scribe/")
+
+    private fun mimeFor(ext: String) = when (ext.lowercase()) {
+        "mp3" -> "audio/mpeg"
+        "wav" -> "audio/wav"
+        "ogg", "opus" -> "audio/ogg"
+        "flac" -> "audio/flac"
+        "aac" -> "audio/aac"
+        else -> "audio/mp4"
+    }
+
+    /**
+     * Makes or updates the named copy of every named, shared recording: a new
+     * copy where there is none yet, a rename or move where its number or
+     * subject changed. The copies are Scribe's own files, so this needs no
+     * permission and asks nothing.
+     */
+    @Synchronized
+    fun syncCopies() {
+        if (!organise.copies || Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
+        val jobs = synchronized(store) {
+            store.all().filter { it.naming == "done" && it.title.isNotEmpty() && it.mediaUri.isEmpty() }
+        }
+        val cr = app.contentResolver
+        for (job in jobs) {
+            val name = fileNameFor(job)
+            val folder = copyFolder(job.subject)
+            if (job.copyUri.isNotEmpty()) {
+                val uri = Uri.parse(job.copyUri)
+                val current = RecorderLibrary.currentName(app, uri)
+                if (current == null) {
+                    // Deleted by the user: respect that, do not bring it back.
+                    continue
+                }
+                if (current != name) {
+                    val v = ContentValues().apply {
+                        put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+                        put(MediaStore.MediaColumns.RELATIVE_PATH, folder)
+                    }
+                    runCatching { cr.update(uri, v, null, null) }
+                        .onFailure { Diag.log("copy", "could not rename ${job.copyUri}: ${it.message}") }
+                }
+                continue
+            }
+            val src = store.source(job)
+            if (!src.exists()) continue
+            val v = ContentValues().apply {
+                put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+                put(MediaStore.MediaColumns.MIME_TYPE, mimeFor(src.extension))
+                put(MediaStore.MediaColumns.RELATIVE_PATH, folder)
+                put(MediaStore.MediaColumns.IS_PENDING, 1)
+                if (job.recordedAt > 0) put(MediaStore.MediaColumns.DATE_TAKEN, job.recordedAt)
+            }
+            val uri = runCatching {
+                cr.insert(MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), v)
+            }.getOrNull()
+            if (uri == null) {
+                Diag.log("copy", "could not create a copy of ${job.name}")
+                continue
+            }
+            val ok = runCatching {
+                cr.openOutputStream(uri)?.use { out -> src.inputStream().use { it.copyTo(out, 256 * 1024) } } != null
+            }.getOrDefault(false)
+            if (!ok) {
+                runCatching { cr.delete(uri, null, null) }
+                continue
+            }
+            cr.update(uri, ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null)
+            synchronized(store) {
+                job.copyUri = uri.toString()
+                store.save(job)
+                // The copy is the keeper now; the app's own one can go.
+                if (!settings.keepAudio) store.dropAudio(job)
+            }
+            Diag.log("copy", "saved $folder$name")
+        }
+        pageListener?.invoke()
     }
 
     /** What the file on the phone should be called: the title, with the file's own extension. */
@@ -123,7 +227,8 @@ object Queue {
             store,
             AudioPreparer { trimSilence },
             mapOf("groq" to GroqEngine({ SecureStore.get(app, KEY_NAME) }), "local" to local),
-            { settings },
+            // Keep the audio of a finished file until its named copy is made.
+            { if (organise.copies && !settings.keepAudio) settings.copy(keepAudio = true) else settings },
             materializer = { job -> materialize(job) },
             namer = organiser,
         )
@@ -158,13 +263,18 @@ object Queue {
     fun addFiles(context: Context, uris: List<Uri>) {
         init(context)
         if (uris.isEmpty()) return
-        val created = uris.map { uri ->
+        val now = System.currentTimeMillis()
+        val created = uris.mapIndexed { i, uri ->
             val name = displayName(context, uri)
             val ext = name.substringAfterLast('.', "").lowercase()
                 .takeIf { it.length in 1..5 && it.all(Char::isLetterOrDigit) } ?: "m4a"
             val job = Job(UUID.randomUUID().toString(), System.currentTimeMillis()).apply {
                 this.name = name
                 this.ext = ext
+                // When it was recorded, for numbering: from the name if the
+                // recorder wrote the date there, else from the file, else the
+                // order it was shared in.
+                recordedAt = Naming.dateFromName(name) ?: uriDate(context, uri) ?: (now + i)
             }
             store.add(job)
             uri to job
@@ -175,6 +285,20 @@ object Queue {
         thread(name = "scribe-copy", isDaemon = true) {
             for ((uri, job) in created) {
                 val dest = store.source(job)
+                // A whole recorder's worth can be gigabytes. Stop short of
+                // filling the phone; these can be shared again later.
+                val needed = uriSize(context, uri) + 300L * 1024 * 1024
+                if (needed > 300L * 1024 * 1024 && app.filesDir.usableSpace < needed) {
+                    synchronized(store) {
+                        job.status = Status.FAILED
+                        job.error = "Not enough free space to copy this in. Share it again once the files before it are done."
+                        job.copied = true
+                        store.save(job)
+                    }
+                    Diag.log("copy", "no space for ${job.name}")
+                    pageListener?.invoke()
+                    continue
+                }
                 val digest = MessageDigest.getInstance("SHA-256")
                 val ok = runCatching {
                     context.contentResolver.openInputStream(uri)?.use { raw ->
@@ -239,7 +363,10 @@ object Queue {
                 jobs.put(j.summary(now, position))
             }
             val all = store.all()
-            org.put("auto", organise.auto)
+            org.put("name", organise.name)
+                .put("copies", organise.copies)
+                .put("copiesMade", all.count { it.copyUri.isNotEmpty() })
+                .put("auto", organise.auto)
                 .put("folders", JSONArray(organise.folders))
                 .put("subjects", JSONArray(organise.subjects))
                 .put("format", organise.format)
@@ -253,7 +380,7 @@ object Queue {
                 .put("restorable", all.count { it.appliedName.isNotEmpty() && it.originalName.isNotEmpty() })
                 .put("libraryQueued", all.count { it.mediaUri.isNotEmpty() && !Status.finished(it.status) })
                 .put("namesVersion", namesVersion)
-                .put("blocked", if (organise.auto) classifier.unavailable() ?: JSONObject.NULL else JSONObject.NULL)
+                .put("blocked", if (organise.name || organise.auto) classifier.unavailable() ?: JSONObject.NULL else JSONObject.NULL)
         }
         return JSONObject()
             .put("jobs", jobs)
@@ -370,6 +497,7 @@ object Queue {
         val known = synchronized(store) { store.all().mapNotNull { it.mediaUri.takeIf { u -> u.isNotEmpty() } }.toSet() }
         val arr = JSONArray()
         for ((folder, items) in RecorderLibrary.folders(context)) {
+            if (isOwnCopyFolder(folder)) continue
             arr.put(
                 JSONObject()
                     .put("path", folder)
@@ -397,7 +525,7 @@ object Queue {
         if (!o.auto || o.folders.isEmpty()) return 0
         val ignored = ignoredMedia()
         val fresh = RecorderLibrary.items(context)
-            .filter { it.folder in o.folders && it.durationMs >= MIN_RECORDING_MS }
+            .filter { it.folder in o.folders && !isOwnCopyFolder(it.folder) && it.durationMs >= MIN_RECORDING_MS }
             .filter { it.uri.toString() !in ignored && store.findByMedia(it.uri.toString()) == null }
             .sortedBy { it.recordedAt }
         for (item in fresh) {
@@ -489,7 +617,7 @@ object Queue {
         prefs().edit().putString("organise", json).apply()
         loadOrganise()
         val o = organise
-        if (o.auto && !before.auto) {
+        if ((o.name || o.auto) && !(before.name || before.auto)) {
             // Name what is already transcribed too, not just what comes next.
             synchronized(store) {
                 for (j in store.all()) if (j.status == Status.DONE && j.naming.isEmpty()) { j.naming = "pending"; store.save(j) }
@@ -507,6 +635,7 @@ object Queue {
         }
         if (o.auto) watchLibrary() else unwatchLibrary()
         Thread {
+            if (o.copies) syncCopies()
             syncLibrary(context)
             if (hasUnfinished()) TranscribeService.start(context)
             pageListener?.invoke()
@@ -517,6 +646,8 @@ object Queue {
         val o = runCatching { JSONObject(prefs().getString("organise", "{}") ?: "{}") }.getOrDefault(JSONObject())
         fun list(name: String) = o.optJSONArray(name)?.let { a -> (0 until a.length()).map { a.getString(it).trim() }.filter { it.isNotEmpty() } } ?: emptyList()
         organise = Organise(
+            name = o.optBoolean("name", o.optBoolean("auto", false)),
+            copies = o.optBoolean("copies", false) && (o.optBoolean("name", false) || o.optBoolean("auto", false)),
             auto = o.optBoolean("auto", false),
             folders = list("folders"),
             subjects = list("subjects"),
@@ -594,6 +725,26 @@ object Queue {
         pageListener?.invoke()
         return done
     }
+
+    /** The file's date, if the app that shared it says. Seconds or milliseconds, both seen. */
+    private fun uriDate(context: Context, uri: Uri): Long? = runCatching {
+        context.contentResolver.query(uri, null, null, null, null)?.use { c ->
+            if (!c.moveToFirst()) return@use null
+            for (col in listOf("datetaken", "date_taken", "last_modified", "date_modified", "date_added")) {
+                val i = c.getColumnIndex(col)
+                if (i < 0 || c.isNull(i)) continue
+                val v = c.getLong(i)
+                if (v > 0) return@use if (v < 100_000_000_000L) v * 1000 else v
+            }
+            null
+        }
+    }.getOrNull()
+
+    private fun uriSize(context: Context, uri: Uri): Long = runCatching {
+        context.contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { c ->
+            if (c.moveToFirst() && !c.isNull(0)) c.getLong(0) else 0L
+        } ?: 0L
+    }.getOrDefault(0L)
 
     fun displayName(context: Context, uri: Uri): String {
         runCatching {

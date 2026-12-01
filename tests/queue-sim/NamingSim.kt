@@ -19,6 +19,8 @@ fun testNamingHelpers() {
     check(Naming.dateFromName("Registrazione 2026-10-03 10-15-22.m4a") == at(2026, 10, 3, 10, 15, 22), "Xiaomi-style name")
     check(Naming.dateFromName("20261003_101522.m4a") == at(2026, 10, 3, 10, 15, 22), "compact name")
     check(Naming.dateFromName("Rec 2026.10.03 10.15.m4a") == at(2026, 10, 3, 10, 15), "dotted name")
+    check(Naming.dateFromName("28-02-2026 11.02.m4a") == at(2026, 2, 28, 11, 2), "Xiaomi Recorder, Italian: day first")
+    check(Naming.dateFromName("Registrazione 03-10-2026 09.15.42.m4a") == at(2026, 10, 3, 9, 15, 42), "day first with seconds")
     check(Naming.dateFromName("Voice 001.m4a") == null, "no date, no guess")
     val long = "a".repeat(20_000)
     check(Naming.excerpt(long).length < 6100, "long transcripts are sampled, not sent whole")

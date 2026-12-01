@@ -178,7 +178,7 @@
         <label for="title">Title</label>
         <input id="title" class="input" placeholder="e.g. Organic chemistry — week 4">
       </div>
-      <div class="tiny faint mono" id="buildline" style="text-align:right">2026-11-27 08:12 UTC</div>
+      <div class="tiny faint mono" id="buildline" style="text-align:right">2026-12-01 10:19 UTC</div>
       <div class="field" style="border-top:1px solid var(--border);padding-top:14px">
         <label for="importfile">Or import a recording</label>
         <input id="importfile" class="input" type="file" multiple accept="audio/*,.m4a,.mp3,.wav,.aac,.ogg,.webm">
@@ -338,16 +338,17 @@
     <div class="card stack" id="org-card" hidden>
       <strong style="font-size:15px">Organise my recordings</strong>
       <div class="tiny muted">
-        Scribe transcribes every recording in your recorder&rsquo;s folder &mdash; and each new one as you make it &mdash;
-        then names it by subject and theme, numbered in the order they were recorded, e.g.
-        <span class="mono">Storia 03 - La rivoluzione francese</span>.
+        Each recording is transcribed, then named by subject and theme and numbered in the order it was
+        recorded, e.g. <span class="mono">Storia 03 - La rivoluzione francese</span>.
       </div>
-      <div class="field">
-        <label>Recorder folders</label>
-        <div id="org-folders"><button class="btn sm" id="org-load">Show the folders on this phone</button></div>
-        <div class="hint" id="org-estimate"></div>
-      </div>
-      <label class="check"><input type="checkbox" id="org-auto"> Transcribe and name all my recordings automatically</label>
+      <label class="check"><input type="checkbox" id="org-name"> Name my recordings by subject and theme</label>
+      <div class="banner info" style="margin:0"><div class="grow">
+        <strong>Bringing them in from Xiaomi&rsquo;s Recorder.</strong>
+        Recorder keeps its recordings in its own private folder, which Android lets no other app open &mdash;
+        not Scribe, not even a file manager. So send them over: in Recorder, <strong>tap and hold</strong> a
+        recording &rsaquo; <strong>Select all</strong> &rsaquo; <strong>Share</strong> &rsaquo; <strong>Scribe</strong>.
+        Anything already transcribed is skipped, so do the same again whenever you have new ones.
+      </div></div>
       <div class="field">
         <label for="org-subjects">My subjects <span class="faint" style="font-weight:400">&mdash; optional</span></label>
         <input id="org-subjects" class="input" placeholder="Storia, Filosofia, Matematica, Italiano">
@@ -358,15 +359,33 @@
         <input id="org-format" class="input mono" value="{subject} {n} - {theme}">
         <div class="hint" id="org-preview"></div>
       </div>
-      <label class="check"><input type="checkbox" id="org-rename" checked> Also rename the files, so my recorder app shows the new names</label>
-      <div class="hint" style="margin-top:-6px">Renames the audio files themselves. Some recorder apps keep their own list and may show a renamed file as new, or lose its tags &mdash; try it on a few first. <em>Restore original names</em> undoes it.</div>
-      <div class="row">
-        <button class="btn sm" id="org-allfiles">Rename without asking each time</button>
-        <span class="tiny faint" id="org-allfiles-v"></span>
+      <label class="check"><input type="checkbox" id="org-copies"> Also save a named copy of each recording in <span class="mono">Recordings/Scribe/&lt;subject&gt;/</span></label>
+      <div class="hint" style="margin-top:-6px">
+        Recorder&rsquo;s own files cannot be renamed by another app, so this is how to get named audio files on
+        the phone: open Files &rsaquo; Recordings &rsaquo; Scribe, one folder per subject, numbered in order.
+        The copies take as much space as the recordings.
       </div>
+      <details id="org-folder-details">
+        <summary class="small" style="cursor:pointer;font-weight:600">A recorder that saves to an ordinary folder?</summary>
+        <div class="stack" style="margin-top:10px">
+          <div class="tiny muted">Some recorder apps save where other apps can see them. Scribe can then pick up every recording by itself, new ones included, and rename the files where they are.</div>
+          <div class="field">
+            <label>Recorder folders</label>
+            <div id="org-folders"><button class="btn sm" id="org-load">Show the folders on this phone</button></div>
+            <div class="hint" id="org-estimate"></div>
+          </div>
+          <label class="check"><input type="checkbox" id="org-auto"> Transcribe every recording in these folders automatically</label>
+          <label class="check"><input type="checkbox" id="org-rename" checked> Rename the files in these folders too</label>
+          <div class="hint" style="margin-top:-6px">Some recorder apps keep their own list and may show a renamed file as new, or lose its tags &mdash; try a few first. <em>Restore original names</em> undoes it.</div>
+          <div class="row">
+            <button class="btn sm" id="org-allfiles">Rename without asking each time</button>
+            <span class="tiny faint" id="org-allfiles-v"></span>
+          </div>
+          <button class="btn sm danger" id="org-restore" hidden>Restore original file names</button>
+        </div>
+      </details>
       <div class="row">
         <button class="btn sm" id="org-retry" hidden>Retry naming</button>
-        <button class="btn sm danger" id="org-restore" hidden>Restore original file names</button>
       </div>
       <div id="org-status" class="tiny muted"></div>
     </div>
@@ -415,7 +434,7 @@
     </div>
 
     <div class="card small muted">
-      <div class="tiny faint mono" style="float:right">build 2026-11-27 08:12 UTC</div>
+      <div class="tiny faint mono" style="float:right">build 2026-12-01 10:19 UTC</div>
       <strong style="color:var(--text)">What this is.</strong>
       A single-file version of Scribe for trying the pipeline. It keeps one recording at a time
       plus a list of saved transcripts in this browser. The full app adds accounts, cross-device
@@ -2717,7 +2736,24 @@ window.__scribeOpenJob = (id) => {
 };
 
 /** The same file was shared again. Nothing is processed twice. */
+let dupBatch = [];
+let dupTimer = null;
+
 window.__scribeDuplicate = (name, id, status) => {
+  // Sharing a whole recorder again sends dozens of these at once.
+  dupBatch.push({ name, id, status });
+  clearTimeout(dupTimer);
+  dupTimer = setTimeout(() => {
+    const batch = dupBatch;
+    dupBatch = [];
+    if (batch.length === 1) { reportDuplicate(batch[0].name, batch[0].id, batch[0].status); return; }
+    const retried = batch.filter((d) => d.status === 'failed' || d.status === 'cancelled').length;
+    alertBox('info', `<strong>${batch.length} of the shared files were already in Scribe</strong> and were not done again` +
+      (retried ? ` (${retried} that had failed are being tried again)` : '') + '.');
+  }, 1200);
+};
+
+function reportDuplicate(name, id, status) {
   if (status === 'done') {
     alertBox('info', `<strong>${escapeHtml(name)}</strong> was already transcribed — here it is.`);
     setTimeout(() => openJob(id), 300);
@@ -2726,7 +2762,7 @@ window.__scribeDuplicate = (name, id, status) => {
   } else {
     alertBox('info', `<strong>${escapeHtml(name)}</strong> is already in the queue.`);
   }
-};
+}
 
 /* ── queue settings ── */
 
@@ -2849,6 +2885,8 @@ function orgState() { return queueState.organise || {}; }
 function orgSettingsFromForm() {
   const chosen = [...document.querySelectorAll('#org-folders [data-folder]')].filter((b) => b.checked).map((b) => b.dataset.folder);
   return {
+    name: $('org-name').checked,
+    copies: $('org-copies').checked,
     auto: $('org-auto').checked,
     folders: chosen.length || !orgFolders.length ? chosen : (orgState().folders || []),
     subjects: $('org-subjects').value.split(/[,\n]/).map((x) => x.trim()).filter(Boolean),
@@ -2901,7 +2939,10 @@ function renderOrganise() {
   const st = orgState();
   if (!orgLoadedSettings && queueState.organise) {
     orgLoadedSettings = true;
+    $('org-name').checked = Boolean(st.name || st.auto);
+    $('org-copies').checked = Boolean(st.copies);
     $('org-auto').checked = Boolean(st.auto);
+    if (st.auto) $('org-folder-details').open = true;
     $('org-subjects').value = (st.subjects || []).join(', ');
     $('org-format').value = st.format || '{subject} {n} - {theme}';
     $('org-rename').checked = st.renameFiles !== false;
@@ -2919,9 +2960,11 @@ function renderOrganise() {
       `so this takes ${newMs <= 8 * 3600000 ? 'under a day' : `about ${Math.ceil(newMs / (8 * 3600000))} days`}; it carries on by itself, oldest first.`;
 
   const bits = [];
-  if (st.auto) {
+  $('org-copies').disabled = !$('org-name').checked && !$('org-auto').checked;
+  if (st.name || st.auto) {
     if (st.libraryQueued) bits.push(`${st.libraryQueued} recording${st.libraryQueued === 1 ? '' : 's'} waiting to be transcribed`);
     if (st.named) bits.push(`${st.named} named`);
+    if (st.copies && st.copiesMade) bits.push(`${st.copiesMade} named cop${st.copiesMade === 1 ? 'y' : 'ies'} in Recordings/Scribe`);
     if (st.namingFailed) bits.push(`${st.namingFailed} could not be named`);
     if (st.blocked) bits.push(st.blocked);
   }
@@ -3018,6 +3061,11 @@ function initOrganise() {
     pushOrganise();
   };
   $('org-rename').onchange = pushOrganise;
+  $('org-name').onchange = () => {
+    if (!$('org-name').checked) $('org-copies').checked = false;
+    pushOrganise();
+  };
+  $('org-copies').onchange = pushOrganise;
   $('org-subjects').onchange = pushOrganise;
   $('org-format').oninput = renderOrganise;
   $('org-format').onchange = pushOrganise;
@@ -3330,7 +3378,7 @@ function readDiagnostics() {
       `saved recordings  ${savedRows.length}`,
       `file queue        ${d.queueJobs ?? '?'} jobs, ${d.queueOpen ?? '?'} unfinished, ${d.queueRunning ? 'running' : 'idle'}`,
       `battery           ${d.batteryUnrestricted ? 'unrestricted' : 'optimised (may pause in background)'}`,
-      `organise          ${orgState().auto ? 'on' : 'off'}, ${orgState().named ?? 0} named, ${orgState().renamePending ?? 0} to rename, all-files ${orgState().allFilesAccess ? 'yes' : 'no'}`,
+      `organise          naming ${orgState().name ? 'on' : 'off'}, folders ${orgState().auto ? 'on' : 'off'}, copies ${orgState().copies ? 'on' : 'off'}, ${orgState().named ?? 0} named, ${orgState().renamePending ?? 0} to rename, all-files ${orgState().allFilesAccess ? 'yes' : 'no'}`,
       '',
       ...(d.events || []).map((e) => `${(e.t / 1000).toFixed(1).padStart(7)}s  ${String(e.what).padEnd(8)} ${e.detail}`),
     ].join('\n');
