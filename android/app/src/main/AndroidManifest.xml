@@ -30,6 +30,13 @@
          Without it, renaming asks once per batch. -->
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
 
+    <!-- Lets "Where does my recorder save?" tell whether Xiaomi's Recorder is
+         installed; Android 11 hides other apps unless they are named here. -->
+    <queries>
+        <package android:name="com.android.soundrecorder" />
+        <package android:name="com.miui.soundrecorder" />
+    </queries>
+
     <application
         android:allowBackup="true"
         android:icon="@drawable/ic_launcher"

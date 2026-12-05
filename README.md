@@ -40,6 +40,10 @@ to keep from the Notes tab first.
    or down. Statuses: *waiting* (with place in line), *working* (with
    progress), *done* (with how long it took), *failed* (with the reason).
 
+Finished files leave this list as soon as they are in **Your recordings**
+(where they can be opened, selected and shared), so it only ever shows what
+is still going.
+
 It runs in a foreground service with a progress notification, so it carries on
 with the screen off or the app closed. Optional notifications for each finished
 file and for the whole batch (Settings). On Xiaomi phones, tap **Let Scribe work
@@ -63,6 +67,15 @@ or rename them there. Send them instead: in Recorder, tap and hold a recording
 anything already transcribed is recognised by its content and skipped (one
 message for the lot), so share everything again whenever you have new ones.
 Scribe checks free space before each copy and stops short of filling the phone.
+
+**Recorded in Scribe** (the fully automatic route): every recording made
+with Scribe's own Record button is transcribed and then named and numbered
+with everything else, with nothing to share. Transcripts from older versions
+that were never named are named too.
+
+**Where does my recorder save?** (Settings › Organise my recordings) asks the
+phone which recorder folders exist and whether Scribe may read them, and says
+in plain words whether new recordings can be picked up by themselves.
 
 To get **named audio files** on the phone, also turn on **Save a named copy**:
 each recording is copied to `Recordings/Scribe/<subject>/<name>.m4a` (Android

@@ -744,6 +744,15 @@ class MainActivity : AppCompatActivity() {
         @JavascriptInterface
         fun setOrganise(json: String) = Queue.applyOrganise(this@MainActivity, json)
 
+        /** A recording made in Scribe and transcribed by the page: name it with the rest. */
+        @JavascriptInterface
+        fun adoptTranscript(id: String, title: String, startedAt: Double, durationMs: Double, segmentsJson: String): Boolean =
+            Queue.adoptTranscript(this@MainActivity, id, title, startedAt.toLong(), durationMs.toLong(), segmentsJson)
+
+        /** Where the recorder folders are and whether Scribe can read them. */
+        @JavascriptInterface
+        fun probeRecorder(): String = RecorderLibrary.probe(this@MainActivity).toString()
+
         @JavascriptInterface
         fun namedJobs(): String = Queue.namedJobs()
 

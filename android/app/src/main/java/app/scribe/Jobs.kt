@@ -400,6 +400,13 @@ class JobStore(val root: File) {
         writeJob(job)
     }
 
+    /** A transcript that arrived whole, made elsewhere in the app. */
+    @Synchronized
+    fun writeResult(job: Job, segs: List<Seg>) {
+        writeAtomic(resultFile(job), JSONObject()
+            .put("segments", JSONArray().apply { segs.forEach { put(it.toJson()) } }).toString())
+    }
+
     /** Deletes the copied audio and its prepared pieces; the transcript stays. */
     @Synchronized
     fun dropAudio(job: Job) = dropAudioLocked(job)

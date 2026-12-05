@@ -184,7 +184,7 @@
         <label for="title">Title</label>
         <input id="title" class="input" placeholder="e.g. Organic chemistry — week 4">
       </div>
-      <div class="tiny faint mono" id="buildline" style="text-align:right">2026-12-05 15:46 UTC</div>
+      <div class="tiny faint mono" id="buildline" style="text-align:right">2026-12-05 22:05 UTC</div>
       <div class="field" style="border-top:1px solid var(--border);padding-top:14px">
         <label for="importfile">Or import a recording</label>
         <input id="importfile" class="input" type="file" multiple accept="audio/*,.m4a,.mp3,.wav,.aac,.ogg,.webm">
@@ -401,6 +401,10 @@
         the phone: open Files &rsaquo; Recordings &rsaquo; Scribe, one folder per subject, numbered in order.
         The copies take as much space as the recordings.
       </div>
+      <div class="row">
+        <button class="btn sm" id="org-probe">Where does my recorder save?</button>
+      </div>
+      <div id="org-probe-out" class="small" hidden></div>
       <details id="org-folder-details">
         <summary class="small" style="cursor:pointer;font-weight:600">A recorder that saves to an ordinary folder?</summary>
         <div class="stack" style="margin-top:10px">
@@ -470,7 +474,7 @@
     </div>
 
     <div class="card small muted">
-      <div class="tiny faint mono" style="float:right">build 2026-12-05 15:46 UTC</div>
+      <div class="tiny faint mono" style="float:right">build 2026-12-05 22:05 UTC</div>
       <strong style="color:var(--text)">What this is.</strong>
       A single-file version of Scribe for trying the pipeline. It keeps one recording at a time
       plus a list of saved transcripts in this browser. The full app adds accounts, cross-device
@@ -1840,6 +1844,9 @@ function saveSession(s = session) {
       `<strong>&ldquo;${escapeHtml(s.title)}&rdquo; could not be saved to this device.</strong> ` +
       'Copy the transcript now, before closing the app.');
   });
+  // Recorded in Scribe: hand it to the app's naming, which shared files get.
+  // The app ignores one it already has, so saving again is harmless.
+  if (NATIVE && s.engine === 'native' && !s.fromQueue && !(recordingNow() && s === session)) adoptRow(row);
   scheduleDocExport();
 }
 
@@ -2532,10 +2539,12 @@ window.__scribeQueue = (snap) => {
   // On the first paint, a file shared a moment ago is what opened the app.
   const justShared = queueFirstPaint && snap.jobs.some((j) =>
     (j.status === 'waiting' || j.status === 'processing') && Date.now() - j.createdAt < 60000);
-  if ((fresh.length && !queueFirstPaint) || justShared) {
-    $('importstatus').hidden = true;
-    if (!recordingNow()) show('notes');
-  }
+  // Only a file added a moment ago is news. A long queue brings older ones
+  // into view as the front finishes; treating those as new kept dragging the
+  // screen back to Notes and scrolling it away from what was being read.
+  const reallyNew = fresh.filter((j) => Date.now() - j.createdAt < 120000);
+  if (reallyNew.length || justShared) $('importstatus').hidden = true;
+  if (justShared && !recordingNow()) show('notes');
   queueFirstPaint = false;
 
   renderQueue();
@@ -2634,6 +2643,8 @@ function jobStatusLine(j) {
       if (j.durationMs) bits.push(`${fmt(j.durationMs)} of audio`);
       if (j.durationMs && j.processingMs) bits.push(`${Math.max(1, Math.round(j.durationMs / j.processingMs))}× real time`);
       if (j.engine && j.engine.includes('local')) bits.push(j.engine === 'local' ? 'on this phone' : 'partly on this phone');
+      if (j.naming === 'pending') bits.push('naming…');
+      if (j.naming === 'failed') bits.push('could not be named');
       return bits.join(' · ');
     }
     case 'failed':
@@ -2659,10 +2670,14 @@ function jobProgress(j) {
   return share;
 }
 
+let lastQueueHtml = '';
+
 function renderQueue() {
   const card = $('queue-card');
   if (!card) return;
-  const jobs = queueState.jobs;
+  // Finished files belong in Your recordings, not here. Twenty-two of them
+  // in this list buried everything below it.
+  const jobs = queueState.jobs.filter((j) => !(j.status === 'done' && (j.imported || savedRows.some((r) => r.id === j.id))));
   card.hidden = !NATIVE || (jobs.length === 0 && !queueState.hiddenWaiting);
   renderQueueLine();
   if (card.hidden) return;
@@ -2677,7 +2692,7 @@ function renderQueue() {
   note.hidden = !queueState.blocked;
   note.textContent = queueState.blocked || '';
 
-  $('queue').innerHTML = jobs.map((j) => {
+  const html = jobs.map((j) => {
     const busy = j.status === 'processing' || j.status === 'waiting';
     const pct = Math.round(jobProgress(j) * 100);
     const acts = [];
@@ -2710,12 +2725,14 @@ function renderQueue() {
       ${j.status === 'processing' ? `<div class="bar"><div style="width:${pct}%"></div></div>` : ''}
       ${acts.length ? `<div class="acts">${acts.join('')}</div>` : ''}
     </div>`;
-  }).join('');
+  }).join('') + (queueState.hiddenWaiting
+    ? `<div class="tiny faint" style="padding:10px 0">and ${queueState.hiddenWaiting} more waiting, oldest first</div>` : '');
 
-  if (queueState.hiddenWaiting) {
-    $('queue').insertAdjacentHTML('beforeend',
-      `<div class="tiny faint" style="padding:10px 0">and ${queueState.hiddenWaiting} more waiting, oldest first</div>`);
-  }
+  // The app reports several times a second. Rebuilding the list each time,
+  // unchanged, ate taps and fought scrolling; only touch it when it changed.
+  if (html === lastQueueHtml) return;
+  lastQueueHtml = html;
+  $('queue').innerHTML = html;
 
   $('queue').querySelectorAll('[data-q]').forEach((b) => {
     b.onclick = () => queueAction(b.dataset.q, b.dataset.id, b);
@@ -3107,6 +3124,54 @@ function renderSubjectChips(all) {
   host.querySelectorAll('[data-subject]').forEach((b) => { b.onclick = () => { subjectFilter = b.dataset.subject; renderSaved(); }; });
 }
 
+
+/** Gives a recording transcribed in the page to the app, to be named like the rest. */
+function adoptRow(row) {
+  if (!(row.segments || []).length) return;
+  callNative('adoptTranscript', row.id, row.title, row.startedAt, row.durationMs || 0,
+    JSON.stringify(row.segments.map((x) => ({ s: x.startMs, e: x.startMs, t: x.text }))));
+}
+
+/** Asks the phone where recorder folders are, and explains what that means. */
+function describeProbe(p) {
+  const found = (p.folders || []).filter((f) => f.exists || f.inLibrary);
+  const reachable = found.filter((f) => !f.private && (f.audio > 0 || f.inLibrary > 0));
+  const closed = found.filter((f) => f.private);
+  if (!closed.length && p.xiaomiRecorder) closed.push({ path: 'Android/data/com.android.soundrecorder', private: true });
+  const lines = [];
+  for (const f of found) {
+    const n = f.readable ? `${f.audio} recording${f.audio === 1 ? '' : 's'}` : f.inLibrary ? `${f.inLibrary} recording${f.inLibrary === 1 ? '' : 's'}` : 'cannot be opened';
+    lines.push(`<li><span class="mono">${escapeHtml(f.path)}</span> — ${n}${f.private ? ' (private to the recorder app)' : ''}</li>`);
+  }
+  const parts = [];
+  if (closed.length) {
+    parts.push('<strong>Your recorder keeps its files in its own private folder</strong>, which Android closes to every other app, ' +
+      'so Scribe cannot pick them up by itself. Share them from the recorder (Select all \u203a Share \u203a Scribe), ' +
+      'or record in Scribe, which transcribes and names each recording automatically.');
+  }
+  if (reachable.length) {
+    const n = reachable.reduce((a, f) => a + Math.max(f.audio, f.inLibrary), 0);
+    parts.push(`Scribe can reach ${n} recording${n === 1 ? '' : 's'} in <strong>${reachable.map((f) => escapeHtml(f.path)).join(', ')}</strong>` +
+      (closed.length ? ' (probably copied there by hand, not where your recorder saves).' :
+        '. Open <em>A recorder that saves to an ordinary folder?</em> below, tick it and turn it on, and new recordings there are picked up by themselves.'));
+  }
+  if (!parts.length) {
+    parts.push('None of the usual recorder folders were found. Your recorder most likely keeps its files privately: ' +
+      'share them from it (Select all \u203a Share \u203a Scribe), or record in Scribe.');
+  }
+  const verdict = parts.join(' ');
+  return `<div>${verdict}</div>${lines.length ? `<ul class="tiny" style="margin:6px 0 0;padding-left:18px">${lines.join('')}</ul>` : ''}`;
+}
+
+function runProbe() {
+  const out = $('org-probe-out');
+  let p = null;
+  try { p = JSON.parse(callNative('probeRecorder') || 'null'); } catch {}
+  out.hidden = false;
+  out.innerHTML = p ? describeProbe(p) : 'This version of the app cannot check.';
+  return p;
+}
+
 function initOrganise() {
   $('org-card').hidden = false;
   $('org-auto').onchange = () => {
@@ -3138,6 +3203,7 @@ function initOrganise() {
   $('org-format').oninput = renderOrganise;
   $('org-format').onchange = pushOrganise;
   $('org-load').onclick = () => callNative('libraryFolders');
+  $('org-probe').onclick = runProbe;
   $('org-allfiles').onclick = () => callNative('requestAllFilesAccess');
   $('org-retry').onclick = () => callNative('retryNaming');
   $('org-restore').onclick = () => {
@@ -3614,6 +3680,7 @@ function readDiagnostics() {
       `saved recordings  ${savedRows.length}`,
       `file queue        ${d.queueJobs ?? '?'} jobs, ${d.queueOpen ?? '?'} unfinished, ${d.queueRunning ? 'running' : 'idle'}`,
       `battery           ${d.batteryUnrestricted ? 'unrestricted' : 'optimised (may pause in background)'}`,
+      `recorder folders  ${(() => { try { const p = JSON.parse(callNative('probeRecorder') || '{}'); return (p.folders || []).map((f) => `${f.path}:${f.readable ? f.audio : 'closed'}/${f.inLibrary}`).join(' ') || 'none found'; } catch { return '?'; } })()}`,
       `organise          naming ${orgState().name ? 'on' : 'off'}, folders ${orgState().auto ? 'on' : 'off'}, copies ${orgState().copies ? 'on' : 'off'}, ${orgState().named ?? 0} named, ${orgState().renamePending ?? 0} to rename, all-files ${orgState().allFilesAccess ? 'yes' : 'no'}`,
       '',
       ...(d.events || []).map((e) => `${(e.t / 1000).toFixed(1).padStart(7)}s  ${String(e.what).padEnd(8)} ${e.detail}`),
@@ -3685,6 +3752,9 @@ function readDiagnostics() {
   migrateFromLocalStorage().then(refreshSaved).then(async () => {
     if (!NATIVE) return;
     await syncFinishedJobs();
+    // Recordings made in Scribe, or imported by older versions, have never
+    // been through the app's naming; hand them over (it skips ones it knows).
+    if (typeof window.ScribeNative.adoptTranscript === 'function') savedRows.filter((r) => !r.subject).forEach(adoptRow);
     await syncNames();
     // Already organising: show the folders straight away (the permission is there).
     if (orgState().auto) callNative('libraryFolders');

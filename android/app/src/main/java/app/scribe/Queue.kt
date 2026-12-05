@@ -238,6 +238,16 @@ object Queue {
             override fun onIdle() { pageListener?.invoke(); serviceListener?.onIdle() }
         }
         if (organise.auto) watchLibrary()
+        synchronized(store) {
+            for (j in store.all()) {
+                // Finished and already in Your recordings: out of the queue.
+                if (j.status == Status.DONE && j.imported && !j.cleared) { j.cleared = true; store.save(j) }
+                // Transcribed before naming was on: name it now.
+                if ((organise.name || organise.auto) && j.status == Status.DONE && j.naming.isEmpty()) {
+                    j.naming = "pending"; store.save(j)
+                }
+            }
+        }
     }
 
     fun hasUnfinished(): Boolean = store.all().any {
@@ -425,9 +435,9 @@ object Queue {
             val j = store.get(id) ?: return
             if (!j.imported) {
                 j.imported = true
-                // Found on the phone rather than shared: it lives in Your
-                // recordings now, and a backlog would bury the queue.
-                if (j.mediaUri.isNotEmpty()) j.cleared = true
+                // It lives in Your recordings now. Left in the queue, finished
+                // files piled up until they buried the list and its buttons.
+                j.cleared = true
                 store.save(j)
             }
         }
@@ -527,6 +537,8 @@ object Queue {
         val fresh = RecorderLibrary.items(context)
             .filter { it.folder in o.folders && !isOwnCopyFolder(it.folder) && it.durationMs >= MIN_RECORDING_MS }
             .filter { it.uri.toString() !in ignored && store.findByMedia(it.uri.toString()) == null }
+            .let { listed -> listed + RecorderLibrary.unlistedItems(emptySet()).filter { it.folder in o.folders && it.uri.toString() !in ignored && store.findByMedia(it.uri.toString()) == null } }
+            .distinctBy { it.uri.toString() }
             .sortedBy { it.recordedAt }
         for (item in fresh) {
             val job = Job(UUID.randomUUID().toString(), System.currentTimeMillis()).apply {
@@ -646,14 +658,49 @@ object Queue {
         val o = runCatching { JSONObject(prefs().getString("organise", "{}") ?: "{}") }.getOrDefault(JSONObject())
         fun list(name: String) = o.optJSONArray(name)?.let { a -> (0 until a.length()).map { a.getString(it).trim() }.filter { it.isNotEmpty() } } ?: emptyList()
         organise = Organise(
-            name = o.optBoolean("name", o.optBoolean("auto", false)),
-            copies = o.optBoolean("copies", false) && (o.optBoolean("name", false) || o.optBoolean("auto", false)),
+            // On unless turned off: naming is what this is for.
+            name = o.optBoolean("name", true),
+            copies = o.optBoolean("copies", false) && (o.optBoolean("name", true) || o.optBoolean("auto", false)),
             auto = o.optBoolean("auto", false),
             folders = list("folders"),
             subjects = list("subjects"),
             format = o.optString("format", Naming.DEFAULT_FORMAT).ifBlank { Naming.DEFAULT_FORMAT },
             renameFiles = o.optBoolean("renameFiles", true),
         )
+    }
+
+    /**
+     * Takes in a recording made in Scribe itself, already transcribed by the
+     * page, so it is named and numbered with everything else. Nothing is
+     * transcribed again; only the naming step runs.
+     */
+    fun adoptTranscript(context: Context, id: String, title: String, startedAt: Long, durationMs: Long, segmentsJson: String): Boolean {
+        init(context)
+        if (!(organise.name || organise.auto)) return false
+        val segs = runCatching {
+            val a = JSONArray(segmentsJson)
+            (0 until a.length()).map { val o = a.getJSONObject(it); Seg(o.optLong("s"), o.optLong("e"), o.optString("t")) }
+        }.getOrDefault(emptyList())
+        if (segs.isEmpty()) return false
+        synchronized(store) {
+            if (store.get(id) != null) return false
+            val job = Job(id, System.currentTimeMillis()).apply {
+                name = title
+                status = Status.DONE
+                copied = true
+                prepared = true
+                imported = true
+                cleared = true
+                recordedAt = startedAt
+                this.durationMs = durationMs
+                naming = "pending"
+            }
+            store.add(job)
+            store.writeResult(job, segs)
+        }
+        runner.kick()
+        TranscribeService.start(context)
+        return true
     }
 
     /** Every named job, for the page to update titles and subjects in Your recordings. */
