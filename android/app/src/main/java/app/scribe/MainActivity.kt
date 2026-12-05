@@ -4,6 +4,7 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.content.ActivityNotFoundException
 import android.content.ContentUris
+import android.content.ContentValues
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -98,6 +99,75 @@ class MainActivity : AppCompatActivity() {
     private val askMediaForLibrary = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) emitLibraryFolders()
         else toJs("window.__scribeNoMediaAccess && window.__scribeNoMediaAccess()")
+    }
+
+    /**
+     * A file the user chose — normally in Google Drive — that Scribe keeps
+     * rewritten with every transcript, so Claude (or anything else that can
+     * read their Drive) always has the whole library to work from.
+     */
+    private val linkDoc = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val uri = result.data?.data
+        if (result.resultCode != RESULT_OK || uri == null) {
+            toJs("window.__scribeDocLinked && window.__scribeDocLinked(null)")
+            return@registerForActivityResult
+        }
+        val kept = runCatching {
+            contentResolver.takePersistableUriPermission(
+                uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+            )
+        }.isSuccess
+        if (!kept) {
+            Diag.log("link", "no lasting access to $uri")
+            toJs(
+                "window.__scribeError && window.__scribeError(" +
+                    json("That app does not let Scribe keep writing to the file. Choose a file in Google Drive, or use Share instead.") + ")",
+            )
+            return@registerForActivityResult
+        }
+        val name = Queue.displayName(this, uri)
+        linkPrefs().edit().putString("uri", uri.toString()).putString("name", name).remove("error").apply()
+        Diag.log("link", "linked $name")
+        toJs("window.__scribeDocLinked && window.__scribeDocLinked(${json(name)})")
+    }
+
+    private fun linkPrefs() = getSharedPreferences("scribe-link", MODE_PRIVATE)
+
+    /** Rewrites the linked file. Called from the page's bridge thread, never the UI one. */
+    private fun writeLinked(text: String): Boolean {
+        val uri = linkPrefs().getString("uri", null)?.let(Uri::parse) ?: return false
+        val bytes = text.toByteArray(Charsets.UTF_8)
+        val ok = listOf("wt", "w").any { mode ->
+            runCatching {
+                contentResolver.openOutputStream(uri, mode)?.use { it.write(bytes) } != null
+            }.getOrDefault(false)
+        }
+        linkPrefs().edit().apply {
+            if (ok) putLong("written", System.currentTimeMillis()).putInt("bytes", bytes.size).remove("error")
+            else putString("error", "Could not write to the file. It may have been deleted or moved; choose it again.")
+        }.apply()
+        if (!ok) Diag.log("link", "write failed")
+        return ok
+    }
+
+    /**
+     * Saves text as a file in Download/Scribe. A link with a download
+     * attribute does nothing inside the app — a WebView has no downloads of
+     * its own — so the page's Download buttons come here instead.
+     */
+    private fun saveToDownloads(name: String, text: String): String? {
+        val safe = Naming.fileSafe(name).ifEmpty { "Scribe" } + ".md"
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
+        return runCatching {
+            val v = ContentValues().apply {
+                put(MediaStore.MediaColumns.DISPLAY_NAME, safe)
+                put(MediaStore.MediaColumns.MIME_TYPE, "text/markdown")
+                put(MediaStore.MediaColumns.RELATIVE_PATH, "Download/Scribe/")
+            }
+            val uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, v) ?: return null
+            contentResolver.openOutputStream(uri)?.use { it.write(text.toByteArray(Charsets.UTF_8)) }
+            "Download/Scribe/" + (Queue.displayName(this, uri).ifEmpty { safe })
+        }.getOrNull()
     }
 
     /** Renames waiting on the system's "allow Scribe to modify these files?" answer. */
@@ -460,7 +530,7 @@ class MainActivity : AppCompatActivity() {
             val safe = title.filter { it.isLetterOrDigit() || it == ' ' || it == '-' }.trim().take(60).ifEmpty { "transcript" }
             val f = File(dir, "$safe.md")
             f.writeText(text)
-            send.type = "text/markdown"
+            send.type = "text/plain"
             send.putExtra(Intent.EXTRA_STREAM, FileProvider.getUriForFile(this, "$packageName.files", f))
             send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
@@ -613,6 +683,53 @@ class MainActivity : AppCompatActivity() {
 
         @JavascriptInterface
         fun isBatteryUnrestricted(): Boolean = batteryUnrestricted()
+
+        /* ── a file in Google Drive Claude can read ── */
+
+        /** Asks where to keep the always-up-to-date transcripts file. */
+        @JavascriptInterface
+        fun linkDocument() {
+            runOnUiThread {
+                val i = Intent(Intent.ACTION_CREATE_DOCUMENT)
+                    .addCategory(Intent.CATEGORY_OPENABLE)
+                    .setType("text/markdown")
+                    .putExtra(Intent.EXTRA_TITLE, "Scribe transcripts.md")
+                try { linkDoc.launch(i) } catch (e: ActivityNotFoundException) {
+                    toJs("window.__scribeError && window.__scribeError(${json("No app on this phone can create the file.")})")
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun unlinkDocument() {
+            linkPrefs().getString("uri", null)?.let { u ->
+                runCatching {
+                    contentResolver.releasePersistableUriPermission(
+                        Uri.parse(u), Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+                    )
+                }
+            }
+            linkPrefs().edit().clear().apply()
+        }
+
+        @JavascriptInterface
+        fun linkedDocument(): String {
+            val p = linkPrefs()
+            return JSONObject()
+                .put("linked", p.contains("uri"))
+                .put("name", p.getString("name", ""))
+                .put("written", p.getLong("written", 0))
+                .put("bytes", p.getInt("bytes", 0))
+                .put("error", p.getString("error", null) ?: JSONObject.NULL)
+                .toString()
+        }
+
+        @JavascriptInterface
+        fun writeLinkedDocument(text: String): Boolean = writeLinked(text)
+
+        /** @return where it was saved, or null. */
+        @JavascriptInterface
+        fun saveToDownloads(name: String, text: String): String? = this@MainActivity.saveToDownloads(name, text)
 
         /* ── organising the phone's recordings ── */
 

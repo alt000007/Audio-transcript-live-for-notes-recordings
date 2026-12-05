@@ -108,6 +108,21 @@ Naming needs the Groq key (transcribing can fall back to the phone, naming
 cannot). Each recording costs about 2,000 tokens of the chat model's free
 daily allowance, far less than transcription uses.
 
+### Using your transcripts with Claude
+
+- **Send some now**: Notes › Your recordings › **Select**, pick recordings
+  (tap a subject, then **All**, for a whole course), then **Share** › Claude.
+  They go as one file: a contents list by subject, then each recording under
+  a `## Filosofia 03 - Hegel` heading, each subject in recording order.
+  **Save** puts the same file in `Download/Scribe/`; **Copy** copies it.
+- **Keep everything in Google Drive**: Settings › *Use your transcripts with
+  Claude* › **Choose the file in Google Drive** (in the picker: ☰ › Drive ›
+  Save). Scribe rewrites that one file with the whole library whenever
+  something is added, named, edited or deleted. In any Claude chat with Google
+  Drive connected, ask e.g. *"Using my Scribe transcripts in Drive, make me a
+  study guide for Filosofia"*; the file is laid out so a subject can be found
+  from its contents list.
+
 ### Where things are saved
 
 | What | Where |

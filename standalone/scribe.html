@@ -218,11 +218,21 @@
     <div class="card" id="saved-card" hidden>
       <div class="row spread" style="margin-bottom:8px">
         <span class="tiny faint" style="text-transform:uppercase;letter-spacing:.06em">Your recordings</span>
-        <span class="tiny faint" id="saved-count"></span>
+        <span class="row" style="gap:8px">
+          <span class="tiny faint" id="saved-count"></span>
+          <button class="btn sm" id="saved-select">Select</button>
+        </span>
       </div>
       <input id="saved-search" class="input" type="search" placeholder="Search titles and transcripts" style="margin-bottom:6px" hidden>
       <div id="saved-subjects" class="row" style="gap:6px;margin-bottom:6px" hidden></div>
       <div id="saved"></div>
+      <div id="saved-bar" class="row" style="gap:6px;position:sticky;bottom:0;background:var(--surface);padding:10px 0 2px;border-top:1px solid var(--border)" hidden>
+        <span class="small grow" id="saved-bar-n">0 selected</span>
+        <button class="btn sm" id="sel-all">All</button>
+        <button class="btn sm primary" id="sel-share">Share</button>
+        <button class="btn sm" id="sel-copy">Copy</button>
+        <button class="btn sm" id="sel-dl">Save</button>
+      </div>
     </div>
     <div class="card">
       <div class="row">
@@ -335,6 +345,26 @@
         <div class="hint">Audio is cut at natural pauses; this is the cap for speakers who never pause.</div>
       </div>
     </div>
+    <div class="card stack" id="claude-card" hidden>
+      <strong style="font-size:15px">Use your transcripts with Claude</strong>
+      <div class="small">
+        <strong>Send some now.</strong> In Notes &rsaquo; Your recordings, tap <em>Select</em> and pick recordings
+        &mdash; tap a subject and then <em>All</em> for a whole course &mdash; then <em>Share</em> &rsaquo; Claude.
+        They arrive as one file, grouped by subject and in order.
+      </div>
+      <div class="small">
+        <strong>Or keep everything in Google Drive.</strong> Scribe keeps one file there up to date with every
+        transcript, named and in order. Then just ask Claude (with Google Drive connected), e.g.
+        <em>&ldquo;Using my Scribe transcripts in Drive, make me a study guide for Filosofia.&rdquo;</em>
+      </div>
+      <div class="row">
+        <button class="btn sm primary" id="doc-link">Choose the file in Google Drive</button>
+        <button class="btn sm" id="doc-now" hidden>Update now</button>
+        <button class="btn sm danger" id="doc-unlink" hidden>Stop</button>
+      </div>
+      <div class="hint" id="doc-status">In the picker, open the menu (&#9776;), choose Drive, then Save.</div>
+    </div>
+
     <div class="card stack" id="org-card" hidden>
       <strong style="font-size:15px">Organise my recordings</strong>
       <div class="tiny muted">
@@ -1791,6 +1821,9 @@ function saveSession(s = session) {
     incomplete: Boolean(s.incomplete),
     processingMs: s.processingMs || 0,
   };
+  // Editing a transcript or adding notes must not cost it its subject and number.
+  const prev = savedRows.find((r) => r.id === row.id);
+  if (prev) for (const k of ['subject', 'number', 'theme', 'engine']) if (prev[k] !== undefined) row[k] = prev[k];
   // Keep the in-memory copy in step immediately; the write is confirmed after.
   const i = savedRows.findIndex((r) => r.id === row.id);
   if (i >= 0) savedRows[i] = row; else savedRows.unshift(row);
@@ -1801,6 +1834,7 @@ function saveSession(s = session) {
       `<strong>&ldquo;${escapeHtml(s.title)}&rdquo; could not be saved to this device.</strong> ` +
       'Copy the transcript now, before closing the app.');
   });
+  scheduleDocExport();
 }
 
 async function deleteSaved(id) {
@@ -1808,7 +1842,9 @@ async function deleteSaved(id) {
   // Forget it in the app's queue too, so sharing the same file again
   // transcribes it again instead of pointing at something deleted.
   if (NATIVE) callNative('removeJob', id);
+  selected.delete(id);
   renderSaved();
+  scheduleDocExport();
   try { await STORE.del(id); } catch { /* it is already gone from the list */ }
 }
 
@@ -1852,6 +1888,8 @@ function renderSaved() {
   if (subjectFilter) rows = rows.filter((r) => r.subject === subjectFilter).sort((a, b) => (a.number || 0) - (b.number || 0));
   const count = $('saved-count');
   if (count) count.textContent = !all.length ? '' : q ? `${rows.length} of ${all.length}` : `${all.length}`;
+  shownRows = rows.filter((r) => !r.working);
+  renderSelectionBar();
   if (!rows.length) {
     host.innerHTML = q ? '<div class="small faint" style="padding:10px 0">Nothing matches that.</div>' : '';
     return;
@@ -1868,22 +1906,38 @@ function renderSaved() {
       (r.working ? `<span class="pill">${r.working} transcribing</span>` : '') +
       (r.notes ? '<span class="pill ok">Notes</span>' : '') +
       (r.incomplete ? '<span class="pill warn">Partial</span>' : '');
+    const pick = selecting && !r.working
+      ? `<input type="checkbox" data-pick="${i}" ${selected.has(r.id) ? 'checked' : ''} style="width:20px;height:20px;flex:none;margin-top:2px" aria-label="Select">`
+      : '';
     return `<div class="sess" style="align-items:flex-start;flex-wrap:wrap">
+      ${pick}
       <button class="grow" data-open="${i}" style="text-align:left;background:none;border:0;padding:0;cursor:pointer;color:inherit;min-width:0">
         <span class="t" style="display:block">${escapeHtml(r.title)}</span>
         <span class="tiny faint" style="display:block">${bits}</span>
         ${tags ? `<span class="row" style="gap:5px;margin-top:4px">${tags}</span>` : ''}
       </button>
-      <span class="row" style="gap:6px;flex:none">
+      ${selecting ? '' : `<span class="row" style="gap:6px;flex:none">
         <button class="btn sm" data-copy="${i}" ${r.working ? 'disabled' : ''}>Copy</button>
         <button class="btn sm danger" data-del="${i}" aria-label="Delete">&times;</button>
-      </span>
+      </span>`}
     </div>`;
   }).join('');
+
+  host.querySelectorAll('[data-pick]').forEach((el) => {
+    el.onchange = () => { toggleSelected(rows[+el.dataset.pick].id, el.checked); };
+  });
 
   host.querySelectorAll('[data-open]').forEach((el) => {
     el.onclick = () => {
       const r = rows[+el.dataset.open];
+      // While selecting, a tap picks rather than opens.
+      if (selecting) {
+        if (r.working) return;
+        toggleSelected(r.id, !selected.has(r.id));
+        const box = el.parentElement.querySelector('[data-pick]');
+        if (box) box.checked = selected.has(r.id);
+        return;
+      }
       // One still transcribing is a live object, not a stored row.
       const liveOne = draining.find((x) => x.id === r.id);
       if (liveOne) { session = liveOne; renderLive(); renderNotesHeader(); renderNotes(); show('notes'); }
@@ -2550,6 +2604,7 @@ async function syncFinishedJobs() {
         await STORE.put(row);
         savedRows = [row, ...savedRows.filter((r) => r.id !== row.id)].sort((a, b) => b.startedAt - a.startedAt);
         renderSaved();
+        scheduleDocExport();
       }
       callNative('markImported', j.id);
       j.imported = true;
@@ -2715,12 +2770,19 @@ function jobMarkdown(id) {
 }
 
 function shareMarkdown(title, md) {
-  if (NATIVE && callNative('shareText', title, md) !== undefined) return;
+  if (NATIVE && typeof window.ScribeNative.shareText === 'function') { callNative('shareText', title, md); return; }
   if (navigator.share) { navigator.share({ title, text: md }).catch(() => {}); return; }
   downloadMarkdown(title, md);
 }
 
 function downloadMarkdown(title, md) {
+  // A WebView has no downloads of its own; the app saves it instead.
+  if (NATIVE && typeof window.ScribeNative.saveToDownloads === 'function') {
+    const where = callNative('saveToDownloads', title, md);
+    if (where) alertBox('info', `Saved to <span class="mono">${escapeHtml(where)}</span>.`);
+    else alertBox('error', 'Could not save the file on this phone. Use Share instead.');
+    return;
+  }
   const name = (title.replace(/[^\p{L}\p{N}\s-]/gu, '').trim().replace(/\s+/g, '-').slice(0, 60) || 'recording') + '.md';
   const url = URL.createObjectURL(new Blob([md], { type: 'text/markdown;charset=utf-8' }));
   const a = document.createElement('a'); a.href = url; a.download = name; a.click();
@@ -3020,7 +3082,7 @@ async function syncNames() {
     STORE.put(row).catch(() => {});
     if (session && session.id === row.id) { session.title = row.title; renderNotesHeader(); }
   }
-  if (changed) { savedRows.sort((a, b) => b.startedAt - a.startedAt); renderSaved(); }
+  if (changed) { savedRows.sort((a, b) => b.startedAt - a.startedAt); renderSaved(); scheduleDocExport(); }
 }
 
 /** Subject chips above "Your recordings": tap one to see that course, in order. */
@@ -3075,6 +3137,174 @@ function initOrganise() {
   $('org-restore').onclick = () => {
     if (confirm('Give every renamed recording its original file name back? Titles in Scribe stay as they are.')) callNative('renameOnPhone', true);
   };
+}
+
+
+/* ══════════════ several transcripts at once, and a file Claude can read ══════════════
+   Pick any recordings — a whole subject with one tap — and share them as one
+   file, grouped by subject and in recording order. Or link a file in Google
+   Drive that Scribe keeps rewritten with the whole library, so Claude (with
+   Drive connected) can be asked about any course without sending anything. */
+
+let selecting = false;
+const selected = new Set();
+let shownRows = [];
+
+function toggleSelected(id, on) {
+  if (on) selected.add(id); else selected.delete(id);
+  renderSelectionBar();
+}
+
+function renderSelectionBar() {
+  const bar = $('saved-bar');
+  if (!bar) return;
+  bar.hidden = !selecting;
+  $('saved-select').textContent = selecting ? 'Done' : 'Select';
+  const n = selected.size;
+  $('saved-bar-n').textContent = n ? `${n} selected` : 'Tap recordings to pick them';
+  for (const id of ['sel-share', 'sel-copy', 'sel-dl']) $(id).disabled = n === 0;
+  const allShown = shownRows.length > 0 && shownRows.every((r) => selected.has(r.id));
+  $('sel-all').textContent = allShown ? 'None' : 'All';
+}
+
+/** Subjects together, each in the order it was recorded; unnamed ones last, newest first. */
+function inCourseOrder(rows) {
+  return rows.slice().sort((a, b) => {
+    const sa = a.subject || '￿', sb = b.subject || '￿';
+    if (sa !== sb) return sa.localeCompare(sb);
+    if (a.subject && (a.number || 0) !== (b.number || 0)) return (a.number || 0) - (b.number || 0);
+    return a.subject ? a.startedAt - b.startedAt : b.startedAt - a.startedAt;
+  });
+}
+
+/**
+ * One Markdown file for many recordings, laid out so a reader — or Claude —
+ * can find a course at once: a contents list by subject, then each recording
+ * under its own heading.
+ */
+function exportMarkdown(list, whole) {
+  const rows = inCourseOrder(list.filter((r) => !r.working && (r.segments || []).length));
+  const subjects = [...new Set(rows.map((r) => r.subject || ''))];
+  const title = whole ? 'All my transcripts'
+    : rows.length === 1 ? rows[0].title
+    : subjects.length === 1 && subjects[0] ? `${subjects[0]} — ${rows.length} recordings`
+    : `${rows.length} recordings`;
+  const day = (t) => new Date(t).toLocaleDateString([], { day: 'numeric', month: 'short', year: 'numeric' });
+  const out = [
+    `# Scribe — ${title}`, '',
+    `_Transcripts of recorded lessons, from Scribe, ${new Date().toLocaleString()}. ` +
+    'Grouped by subject; within a subject, in the order they were recorded. ' +
+    'Each recording starts with a "## <subject> <number> - <theme>" heading, so a whole course can be found from the contents below._', '',
+    '## Contents', '',
+  ];
+  for (const sub of subjects) {
+    out.push(`**${sub || 'Not named yet'}**`, '');
+    for (const r of rows.filter((x) => (x.subject || '') === sub)) {
+      out.push(`- ${r.title} (${day(r.startedAt)}${r.durationMs ? ', ' + fmt(r.durationMs) : ''}${r.notes ? ', with notes' : ''})`);
+    }
+    out.push('');
+  }
+  for (const r of rows) {
+    out.push('---', '', notesToMarkdownRow(r).replace(/^(#+) /gm, '#$1 '));
+  }
+  return { title, md: out.join('\n'), count: rows.length };
+}
+
+function selectedRows() {
+  return savedRows.filter((r) => selected.has(r.id));
+}
+
+/* ── the linked Google Drive file ── */
+
+let linkedDoc = { linked: false };
+let docTimer = null;
+
+function readLinkedDoc() {
+  try { linkedDoc = JSON.parse(callNative('linkedDocument') || '{}'); } catch { linkedDoc = { linked: false }; }
+  renderDocStatus();
+}
+
+function renderDocStatus() {
+  if (!$('claude-card')) return;
+  $('doc-now').hidden = $('doc-unlink').hidden = !linkedDoc.linked;
+  $('doc-link').textContent = linkedDoc.linked ? 'Choose a different file' : 'Choose the file in Google Drive';
+  const el = $('doc-status');
+  if (!linkedDoc.linked) {
+    el.innerHTML = 'In the picker, open the menu (&#9776;), choose <strong>Drive</strong>, then <strong>Save</strong>.';
+  } else if (linkedDoc.error) {
+    el.textContent = linkedDoc.error;
+  } else {
+    const when = linkedDoc.written ? `updated ${new Date(linkedDoc.written).toLocaleString()}` : 'not written yet';
+    el.textContent = `Keeping “${linkedDoc.name}” up to date — ${when}` +
+      (linkedDoc.bytes ? `, ${(linkedDoc.bytes / 1024).toFixed(0)} KB` : '') + '.';
+  }
+}
+
+/** Rewrites the linked file a little after the library last changed. */
+function scheduleDocExport(delay = 15000) {
+  if (!NATIVE || !linkedDoc.linked) return;
+  clearTimeout(docTimer);
+  docTimer = setTimeout(writeDoc, delay);
+}
+
+function writeDoc() {
+  if (!linkedDoc.linked || !savedLoaded) return;
+  const { md } = exportMarkdown(savedRows, true);
+  callNative('writeLinkedDocument', md);
+  readLinkedDoc();
+}
+
+window.__scribeDocLinked = (name) => {
+  readLinkedDoc();
+  if (!name) return;
+  writeDoc();
+  alertBox('info', `Scribe will keep <strong>${escapeHtml(name)}</strong> up to date with every transcript.`);
+};
+
+/** Multi-select works in the browser version too; the Drive file is the app's. */
+function initSelection() {
+  $('saved-select').onclick = () => {
+    selecting = !selecting;
+    if (!selecting) selected.clear();
+    renderSaved();
+  };
+  $('sel-all').onclick = () => {
+    const allShown = shownRows.every((r) => selected.has(r.id));
+    for (const r of shownRows) if (allShown) selected.delete(r.id); else selected.add(r.id);
+    renderSaved();
+  };
+  const take = () => {
+    const out = exportMarkdown(selectedRows(), false);
+    if (!out.count) alertBox('warn', 'None of those has a transcript yet.');
+    return out.count ? out : null;
+  };
+  $('sel-share').onclick = () => { const o = take(); if (o) shareMarkdown(o.title, o.md); };
+  $('sel-dl').onclick = () => { const o = take(); if (o) downloadMarkdown(o.title, o.md); };
+  $('sel-copy').onclick = async () => {
+    const o = take();
+    if (!o) return;
+    try {
+      await navigator.clipboard.writeText(o.md);
+      $('sel-copy').textContent = 'Copied';
+      setTimeout(() => { $('sel-copy').textContent = 'Copy'; }, 1600);
+    } catch {
+      alertBox('info', 'The clipboard is blocked here. Use Share or Save instead.');
+    }
+  };
+}
+
+function initClaude() {
+  $('claude-card').hidden = false;
+  $('doc-link').onclick = () => callNative('linkDocument');
+  $('doc-now').onclick = () => { writeDoc(); alertBox('info', 'Updated.'); };
+  $('doc-unlink').onclick = () => {
+    if (!confirm('Stop updating the file? It stays in Drive as it is now.')) return;
+    callNative('unlinkDocument');
+    readLinkedDoc();
+  };
+  readLinkedDoc();
+  // Anything that changed while the app was closed.
+  scheduleDocExport(5000);
 }
 
 /* ── editing and AI correction ── */
@@ -3416,6 +3646,7 @@ function readDiagnostics() {
     $('share').hidden = false;
     $('queue-settings').hidden = false;
     initOrganise();
+    initClaude();
     $('key-hint').innerHTML =
       'A free key from <strong>console.groq.com</strong> transcribes with <span class="mono">whisper-large-v3-turbo</span> ' +
       'and unlocks the AI notes pass. Kept encrypted in the Android Keystore on this phone, never in plain text.';
@@ -3439,6 +3670,7 @@ function readDiagnostics() {
       'use the system picker, or open a file in your Recorder or Files app and tap ' +
       '<strong>Share \u203a Scribe</strong>.';
   }
+  initSelection();
   renderEngineHint();
   renderLive(); renderNotes(); renderBacklog();
   // Recordings live in IndexedDB now; bring across anything an older build
