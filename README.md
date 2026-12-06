@@ -136,6 +136,23 @@ daily allowance, far less than transcription uses.
   study guide for Filosofia"*; the file is laid out so a subject can be found
   from its contents list.
 
+### Restoring transcripts from an exported file
+
+Settings › **Restore transcripts from a file** › *Choose a Scribe file*, and
+pick a file Scribe exported: the one it keeps in Google Drive, or one it
+shared or saved. Every transcript in it comes back into Your recordings
+(ones already there are skipped), with its notes, subject and number. Each
+is also registered with the queue under its recording's file name, so when
+the recordings are shared again from Recorder they are **skipped before
+being copied**, and nothing is transcribed twice.
+
+Exports now carry what a restore needs: a hidden line with each recording's
+file name, date, length and subject, and a timestamp on every transcript
+line. Files exported before this have transcripts as one paragraph; they are
+split back into sentence-sized lines with estimated times. A recording whose
+title was already a subject name in such an older file has lost its file
+name, so sharing that recording again transcribes it once more.
+
 ### Where things are saved
 
 | What | Where |

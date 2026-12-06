@@ -26,6 +26,7 @@ await ctx.addInitScript(() => {
     isNative: () => true, isRecording: () => false, startRecording() {}, stopRecording() {},
     getKey: () => 'gsk_x', setKey: () => true, diagnostics: () => '{"events":[]}', isBatteryUnrestricted: () => true,
     queueSnapshot: snap, namedJobs: () => '[]', markImported: () => {},
+    knownIds: () => JSON.stringify(S.jobs.map((j) => j.id)),
     jobSegments: (id) => JSON.stringify([{ s: 0, e: 1, t: 'Testo ' + id }]),
     linkedDocument: () => '{"linked":false}',
     adoptTranscript: (id, title, startedAt, dur, segs) => { window.__log('adopt:' + id + ':' + JSON.parse(segs).length); return true },

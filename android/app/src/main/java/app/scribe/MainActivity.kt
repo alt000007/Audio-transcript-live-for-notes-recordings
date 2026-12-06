@@ -196,9 +196,9 @@ class MainActivity : AppCompatActivity() {
         // left unfinished by a crash, a reboot or the app being closed.
         Queue.init(this)
         Queue.pageListener = { pushQueue() }
-        Queue.duplicateListener = { name, existing ->
+        Queue.duplicateListener = { name, id, status ->
             runOnUiThread {
-                toJs("window.__scribeDuplicate && window.__scribeDuplicate(${json(name)}, ${json(existing.id)}, ${json(existing.status)})")
+                toJs("window.__scribeDuplicate && window.__scribeDuplicate(${json(name)}, ${json(id)}, ${json(status)})")
             }
         }
 
@@ -251,7 +251,10 @@ class MainActivity : AppCompatActivity() {
                     fileChooser = callback
                     for (action in listOf(Intent.ACTION_OPEN_DOCUMENT, Intent.ACTION_GET_CONTENT)) {
                         try {
-                            pickFile.launch(pickIntent(action))
+                            // The page asks for audio, or for a text file (a
+                            // Scribe export to restore); offer what it asked for.
+                            val wantsText = params.acceptTypes.any { it.contains("text") || it.contains(".md") || it.contains(".txt") }
+                            pickFile.launch(if (wantsText) textIntent(action) else pickIntent(action))
                             return true
                         } catch (e: ActivityNotFoundException) {
                             // Try the next one.
@@ -413,6 +416,13 @@ class MainActivity : AppCompatActivity() {
             Intent.EXTRA_MIME_TYPES,
             arrayOf("audio/*", "video/mp4", "application/ogg", "application/octet-stream"),
         )
+    }
+
+    /** For restoring a Scribe export: Drive and file managers label .md files variously. */
+    private fun textIntent(action: String) = Intent(action).apply {
+        addCategory(Intent.CATEGORY_OPENABLE)
+        type = "*/*"
+        putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("text/*", "application/octet-stream"))
     }
 
     /** A result may carry one uri in the data, or several in the clip data. */
@@ -746,8 +756,11 @@ class MainActivity : AppCompatActivity() {
 
         /** A recording made in Scribe and transcribed by the page: name it with the rest. */
         @JavascriptInterface
-        fun adoptTranscript(id: String, title: String, startedAt: Double, durationMs: Double, segmentsJson: String): Boolean =
-            Queue.adoptTranscript(this@MainActivity, id, title, startedAt.toLong(), durationMs.toLong(), segmentsJson)
+        fun adoptTranscript(id: String, title: String, startedAt: Double, durationMs: Double, segmentsJson: String, metaJson: String): Boolean =
+            Queue.adoptTranscript(this@MainActivity, id, title, startedAt.toLong(), durationMs.toLong(), segmentsJson, metaJson)
+
+        @JavascriptInterface
+        fun knownIds(): String = Queue.knownIds()
 
         /** Where the recorder folders are and whether Scribe can read them. */
         @JavascriptInterface

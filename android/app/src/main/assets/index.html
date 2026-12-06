@@ -178,7 +178,7 @@
         <label for="title">Title</label>
         <input id="title" class="input" placeholder="e.g. Organic chemistry — week 4">
       </div>
-      <div class="tiny faint mono" id="buildline" style="text-align:right">2026-12-05 22:05 UTC</div>
+      <div class="tiny faint mono" id="buildline" style="text-align:right">2026-12-05 22:26 UTC</div>
       <div class="field" style="border-top:1px solid var(--border);padding-top:14px">
         <label for="importfile">Or import a recording</label>
         <input id="importfile" class="input" type="file" multiple accept="audio/*,.m4a,.mp3,.wav,.aac,.ogg,.webm">
@@ -365,6 +365,19 @@
       <div class="hint" id="doc-status">In the picker, open the menu (&#9776;), choose Drive, then Save.</div>
     </div>
 
+    <div class="card stack" id="restore-card">
+      <strong style="font-size:15px">Restore transcripts from a file</strong>
+      <div class="small">
+        Give Scribe a file it exported &mdash; the one it keeps in Google Drive, or one it shared or saved &mdash;
+        and the transcripts in it come back into Your recordings. Their recordings are then recognised when you
+        share them again, so nothing is transcribed twice.
+      </div>
+      <div class="row">
+        <button class="btn sm primary" id="restore-pick">Choose a Scribe file</button>
+        <input id="restore-file" type="file" accept=".md,.txt,text/markdown,text/plain" hidden>
+      </div>
+    </div>
+
     <div class="card stack" id="org-card" hidden>
       <strong style="font-size:15px">Organise my recordings</strong>
       <div class="tiny muted">
@@ -468,7 +481,7 @@
     </div>
 
     <div class="card small muted">
-      <div class="tiny faint mono" style="float:right">build 2026-12-05 22:05 UTC</div>
+      <div class="tiny faint mono" style="float:right">build 2026-12-05 22:26 UTC</div>
       <strong style="color:var(--text)">What this is.</strong>
       A single-file version of Scribe for trying the pipeline. It keeps one recording at a time
       plus a list of saved transcripts in this browser. The full app adds accounts, cross-device
@@ -2605,7 +2618,7 @@ async function syncFinishedJobs() {
         const segs = jobSegments(j.id);
         const row = {
           id: j.id, title: j.title || jobTitle(j), startedAt: j.recordedAt || j.createdAt,
-          subject: j.subject || '', number: j.number || 0, theme: j.theme || '',
+          subject: j.subject || '', number: j.number || 0, theme: j.theme || '', sourceName: j.name || '',
           durationMs: j.durationMs || (segs.length ? segs[segs.length - 1].endMs : 0),
           segments: segs.map((x) => ({ startMs: x.startMs, text: x.text })),
           notes: null, incomplete: false, processingMs: j.processingMs || 0, engine: j.engine || 'groq',
@@ -3094,6 +3107,7 @@ async function syncNames() {
     if (!row) continue;
     if (row.title === n.title && row.subject === n.subject && row.number === n.number && row.theme === n.theme) continue;
     Object.assign(row, { title: n.title, subject: n.subject, number: n.number, theme: n.theme });
+    if (!row.sourceName && n.file) row.sourceName = n.file;
     if (n.recordedAt) row.startedAt = n.recordedAt;
     changed++;
     STORE.put(row).catch(() => {});
@@ -3123,7 +3137,21 @@ function renderSubjectChips(all) {
 function adoptRow(row) {
   if (!(row.segments || []).length) return;
   callNative('adoptTranscript', row.id, row.title, row.startedAt, row.durationMs || 0,
-    JSON.stringify(row.segments.map((x) => ({ s: x.startMs, e: x.startMs, t: x.text }))));
+    JSON.stringify(row.segments.map((x) => ({ s: x.startMs, e: x.startMs, t: x.text }))),
+    JSON.stringify({ file: row.sourceName || '', subject: row.subject || '', number: row.number || 0, theme: row.theme || '' }));
+}
+
+/**
+ * Makes sure the app knows every transcript in Your recordings — ones made in
+ * Scribe, imported by older versions, or restored from a file — so it can
+ * name them and recognise their recordings when they are shared again.
+ */
+function adoptUnknownRows() {
+  if (!NATIVE || typeof window.ScribeNative.adoptTranscript !== 'function') return;
+  let known = [];
+  try { known = JSON.parse(callNative('knownIds') || '[]'); } catch {}
+  const have = new Set(known);
+  savedRows.filter((r) => !have.has(r.id)).forEach(adoptRow);
 }
 
 /** Asks the phone where recorder folders are, and explains what that means. */
@@ -3271,13 +3299,182 @@ function exportMarkdown(list, whole) {
     out.push('');
   }
   for (const r of rows) {
-    out.push('---', '', notesToMarkdownRow(r).replace(/^(#+) /gm, '#$1 '));
+    out.push('---', '', recordMarkdown(r));
   }
   return { title, md: out.join('\n'), count: rows.length };
 }
 
 function selectedRows() {
   return savedRows.filter((r) => selected.has(r.id));
+}
+
+
+/**
+ * One recording in an export. Readable as it is, and complete enough to be
+ * restored: a hidden line carries the file name, date, length and subject,
+ * and the transcript keeps a timestamp on every line.
+ */
+function recordMarkdown(r) {
+  const meta = { id: r.id, file: r.sourceName || '', startedAt: r.startedAt, durationMs: r.durationMs || 0,
+    subject: r.subject || '', number: r.number || 0, theme: r.theme || '' };
+  const out = [`## ${r.title}`, '', `<!-- scribe ${JSON.stringify(meta).replace(/--/g, '\\u002d\\u002d')} -->`, '',
+    `*${new Date(r.startedAt).toLocaleString()} · ${fmt(r.durationMs || 0)}${r.sourceName ? ` · ${r.sourceName}` : ''}*`, ''];
+  if (r.notes) {
+    if (r.notes.summary) out.push('### Summary', '', r.notes.summary, '');
+    for (const t of r.notes.topics || []) {
+      out.push(`### ${t.heading}`, '', `*${fmt(t.startMs)}*`, '');
+      for (const b of t.bullets || []) out.push(`- ${b}`);
+      out.push('');
+    }
+  }
+  out.push('### Transcript', '');
+  for (const x of r.segments || []) if (x.text) out.push(`[${fmt(x.startMs || 0)}] ${x.text}`);
+  out.push('');
+  return out.join('\n');
+}
+
+/** "1:36:43" or "49:01" to milliseconds. */
+function parseClock(t) {
+  const p = String(t).trim().split(':').map(Number);
+  if (p.some((n) => !Number.isFinite(n))) return 0;
+  return p.reduce((acc, n) => acc * 60 + n, 0) * 1000;
+}
+
+/** "05/12/2026, 17:43:07" as Scribe wrote it (day first), or anything Date can read. */
+function parseExportDate(t) {
+  const m = /(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})[, ]+(\d{1,2})[:.](\d{2})(?:[:.](\d{2}))?/.exec(t || '');
+  if (m) {
+    let [d, mo] = [+m[1], +m[2]];
+    if (mo > 12 && d <= 12) [d, mo] = [mo, d];   // written month first
+    return new Date(+m[3], mo - 1, d, +m[4], +m[5], +(m[6] || 0)).getTime();
+  }
+  const t2 = Date.parse(t);
+  return Number.isFinite(t2) ? t2 : 0;
+}
+
+/**
+ * A transcript exported as one paragraph, before exports kept timestamps:
+ * cut it back into sentence-sized lines, with times spread over its length
+ * so the order and the rough position survive.
+ */
+function splitParagraph(text, durationMs) {
+  const sentences = text.replace(/\s+/g, ' ').trim().match(/[^.!?]+[.!?]+["»”)]*\s*|[^.!?]+$/g) || [];
+  const lines = [];
+  let cur = '';
+  for (const sn of sentences) {
+    if (cur && (cur + sn).length > 320) { lines.push(cur.trim()); cur = ''; }
+    cur += sn;
+  }
+  if (cur.trim()) lines.push(cur.trim());
+  const total = lines.reduce((n, l) => n + l.length, 0) || 1;
+  let at = 0;
+  return lines.map((l) => {
+    const seg = { startMs: Math.round((at / total) * (durationMs || 0)), text: l };
+    at += l.length;
+    return seg;
+  });
+}
+
+/**
+ * Reads a file Scribe exported — the Google Drive file, a shared or saved
+ * selection, or a single recording — back into recordings. Understands the
+ * current layout and the earlier one without timestamps.
+ */
+function parseScribeExport(text) {
+  const lines = String(text).replace(/\r\n?/g, '\n').split('\n');
+  const many = lines.some((l) => /^## Contents\s*$/.test(l));
+  const level = many ? '## ' : '# ';
+  const starts = [];
+  lines.forEach((l, i) => {
+    if (!l.startsWith(level) || l.startsWith(level + '#')) return;
+    if (many && /^## Contents\s*$/.test(l)) return;
+    starts.push(i);
+  });
+  const out = [];
+  starts.forEach((s0, k) => {
+    const body = lines.slice(s0 + 1, k + 1 < starts.length ? starts[k + 1] : lines.length);
+    const title = lines[s0].slice(level.length).trim();
+    if (!title) return;
+    let meta = {};
+    const metaLine = body.find((l) => /^<!-- scribe /.test(l));
+    if (metaLine) { try { meta = JSON.parse(metaLine.replace(/^<!-- scribe /, '').replace(/ -->\s*$/, '')); } catch {} }
+    const dateLine = body.find((l) => /^\*.+ · .+\*\s*$/.test(l)) || '';
+    const dm = /^\*(.+?) · ([\d:]+)/.exec(dateLine);
+    const durationMs = meta.durationMs || (dm ? parseClock(dm[2]) : 0);
+    const startedAt = meta.startedAt || (dm ? parseExportDate(dm[1]) : 0) || Date.now();
+
+    // The transcript: timestamped lines, or the old single paragraph.
+    const hdr = body.findIndex((l) => /^#{2,4} (Transcript|Full transcript)\s*$/.test(l));
+    let segments = [];
+    if (hdr >= 0) {
+      const tx = body.slice(hdr + 1).filter((l) => l.trim() && l.trim() !== '---');
+      const stamped = tx.map((l) => /^\[(\d{1,2}(?::\d{2}){1,2})\] (.*)$/.exec(l.trim()));
+      segments = stamped.every(Boolean) && stamped.length
+        ? stamped.map((m) => ({ startMs: parseClock(m[1]), text: m[2] }))
+        : splitParagraph(tx.join(' '), durationMs);
+    }
+    if (!segments.length) return;
+
+    // Notes, when the export had them.
+    let notes = null;
+    const sum = body.findIndex((l) => /^#{2,4} Summary\s*$/.test(l));
+    const topics = [];
+    body.forEach((l, i) => {
+      const h = /^#{3,4} (.+)$/.exec(l);
+      if (!h || /^(Summary|Transcript|Full transcript)$/.test(h[1].trim())) return;
+      const after = body.slice(i + 1);
+      const stop = after.findIndex((x) => /^#{2,4} |^---\s*$/.test(x));
+      const chunk = stop >= 0 ? after.slice(0, stop) : after;
+      const at = chunk.map((x) => /^\*([\d:]+)\*\s*$/.exec(x)).find(Boolean);
+      const bullets = chunk.filter((x) => x.startsWith('- ')).map((x) => x.slice(2));
+      if (bullets.length) topics.push({ heading: h[1].trim(), startMs: at ? parseClock(at[1]) : 0, bullets });
+    });
+    if (sum >= 0 || topics.length) {
+      const after = sum >= 0 ? body.slice(sum + 1) : [];
+      const end = after.findIndex((x) => /^#{2,4} |^---\s*$/.test(x));
+      notes = { summary: (end >= 0 ? after.slice(0, end) : after).join(' ').trim(), topics, corrections: [] };
+    }
+
+    // Subject and number from the title, when the export predates the hidden line.
+    const named = /^(.+?) (\d{1,4}) - (.+)$/.exec(title);
+    out.push({
+      id: meta.id || rid(),
+      title, startedAt, durationMs, segments, notes, incomplete: false,
+      subject: meta.subject || (named ? named[1] : ''),
+      number: meta.number || (named ? +named[2] : 0),
+      theme: meta.theme || (named ? named[3] : ''),
+      // An unnamed title is the recording's file name, minus its extension.
+      sourceName: meta.file || (named ? '' : title),
+      restored: true,
+    });
+  });
+  return out;
+}
+
+/** Brings an export back into Your recordings and tells the app about it. */
+async function restoreFromExport(text) {
+  const rows = parseScribeExport(text);
+  if (!rows.length) {
+    alertBox('error', 'That file does not look like a Scribe export. Choose the file Scribe kept in Google Drive, or one it shared or saved.');
+    return;
+  }
+  let added = 0, already = 0;
+  const key = (r) => `${foldText(r.title)}|${Math.round((r.durationMs || 0) / 60000)}`;
+  const have = new Set(savedRows.map(key));
+  for (const r of rows) {
+    if (savedRows.some((x) => x.id === r.id) || have.has(key(r))) { already++; continue; }
+    await STORE.put(r);
+    savedRows.push(r);
+    have.add(key(r));
+    added++;
+  }
+  savedRows.sort((a, b) => b.startedAt - a.startedAt);
+  renderSaved();
+  adoptUnknownRows();
+  scheduleDocExport();
+  alertBox('info', `<strong>${added} transcript${added === 1 ? '' : 's'} restored</strong>` +
+    (already ? `, ${already} already here` : '') + '. ' +
+    (NATIVE ? 'Sharing those recordings again skips them: nothing is transcribed twice.' : ''));
 }
 
 /* ── the linked Google Drive file ── */
@@ -3329,6 +3526,14 @@ window.__scribeDocLinked = (name) => {
 
 /** Multi-select works in the browser version too; the Drive file is the app's. */
 function initSelection() {
+  $('restore-pick').onclick = () => $('restore-file').click();
+  $('restore-file').onchange = async (e) => {
+    const f = e.target.files && e.target.files[0];
+    e.target.value = '';
+    if (!f) return;
+    try { await restoreFromExport(await f.text()); }
+    catch (err) { alertBox('error', 'Could not read that file: ' + escapeHtml(err.message || String(err))); }
+  };
   $('saved-select').onclick = () => {
     selecting = !selecting;
     if (!selecting) selected.clear();
@@ -3748,7 +3953,7 @@ function readDiagnostics() {
     await syncFinishedJobs();
     // Recordings made in Scribe, or imported by older versions, have never
     // been through the app's naming; hand them over (it skips ones it knows).
-    if (typeof window.ScribeNative.adoptTranscript === 'function') savedRows.filter((r) => !r.subject).forEach(adoptRow);
+    adoptUnknownRows();
     await syncNames();
     // Already organising: show the folders straight away (the permission is there).
     if (orgState().auto) callNative('libraryFolders');

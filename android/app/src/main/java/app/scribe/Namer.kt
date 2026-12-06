@@ -23,6 +23,15 @@ object Naming {
         Normalizer.normalize(s, Normalizer.Form.NFD).replace(Regex("\\p{M}+"), "")
             .lowercase().replace(Regex("\\s+"), " ").trim()
 
+    /**
+     * The name without its file extension — but only a real one: in
+     * "12-11-2026 09.27" the ".27" is part of the time, not an extension.
+     */
+    fun stripExt(name: String): String {
+        val ext = name.substringAfterLast('.', "")
+        return if (ext.length in 2..5 && ext.all(Char::isLetterOrDigit) && ext.any(Char::isLetter)) name.substringBeforeLast('.') else name
+    }
+
     /** The subject as already spelled, if the model proposed one Scribe has seen. */
     fun matchSubject(proposed: String, known: List<String>): String {
         val p = fold(proposed)

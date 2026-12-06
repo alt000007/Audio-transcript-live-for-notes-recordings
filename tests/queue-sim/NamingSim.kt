@@ -22,6 +22,8 @@ fun testNamingHelpers() {
     check(Naming.dateFromName("28-02-2026 11.02.m4a") == at(2026, 2, 28, 11, 2), "Xiaomi Recorder, Italian: day first")
     check(Naming.dateFromName("Registrazione 03-10-2026 09.15.42.m4a") == at(2026, 10, 3, 9, 15, 42), "day first with seconds")
     check(Naming.dateFromName("Voice 001.m4a") == null, "no date, no guess")
+    check(Naming.stripExt("12-11-2026 09.27.m4a") == "12-11-2026 09.27" && Naming.stripExt("12-11-2026 09.27") == "12-11-2026 09.27" &&
+        Naming.stripExt("filo9") == "filo9", "extensions stripped, but not the minutes of a time")
     val long = "a".repeat(20_000)
     check(Naming.excerpt(long).length < 6100, "long transcripts are sampled, not sent whole")
 

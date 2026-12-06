@@ -49,7 +49,7 @@ object Queue {
     /** The service, while it runs, to refresh its notification. */
     @Volatile var serviceListener: JobRunner.Listener? = null
     /** Tells the page a shared file was already transcribed (or is already queued). */
-    @Volatile var duplicateListener: ((name: String, existing: Job) -> Unit)? = null
+    @Volatile var duplicateListener: ((name: String, existingId: String, status: String) -> Unit)? = null
 
     val local: LocalEngine by lazy { LocalEngine(app) }
 
@@ -274,8 +274,16 @@ object Queue {
         init(context)
         if (uris.isEmpty()) return
         val now = System.currentTimeMillis()
+        val skipped = ArrayList<Pair<String, Job>>()
         val created = uris.mapIndexed { i, uri ->
             val name = displayName(context, uri)
+            // Already transcribed under this name — shared before, or restored
+            // from an exported file: skip it before copying a single byte. A
+            // whole recorder shared again then costs seconds, not hours.
+            knownByName(name, uriSize(context, uri))?.let { existing ->
+                skipped.add(name to existing)
+                return@mapIndexed null
+            }
             val ext = name.substringAfterLast('.', "").lowercase()
                 .takeIf { it.length in 1..5 && it.all(Char::isLetterOrDigit) } ?: "m4a"
             val job = Job(UUID.randomUUID().toString(), System.currentTimeMillis()).apply {
@@ -288,8 +296,11 @@ object Queue {
             }
             store.add(job)
             uri to job
-        }
+        }.filterNotNull()
+        for ((name, existing) in skipped) duplicateListener?.invoke(name, existing.id, existing.status)
+        if (skipped.isNotEmpty()) Diag.log("copy", "${skipped.size} already transcribed, skipped by name")
         pageListener?.invoke()
+        if (created.isEmpty()) return
         TranscribeService.start(context)
 
         thread(name = "scribe-copy", isDaemon = true) {
@@ -341,7 +352,7 @@ object Queue {
                             existing.cleared = false
                             store.save(existing)
                         }
-                        duplicateListener?.invoke(job.name, existing)
+                        duplicateListener?.invoke(job.name, existing.id, existing.status)
                         return@synchronized
                     }
                     job.copied = true
@@ -674,9 +685,13 @@ object Queue {
      * page, so it is named and numbered with everything else. Nothing is
      * transcribed again; only the naming step runs.
      */
-    fun adoptTranscript(context: Context, id: String, title: String, startedAt: Long, durationMs: Long, segmentsJson: String): Boolean {
+    fun adoptTranscript(
+        context: Context, id: String, title: String, startedAt: Long, durationMs: Long, segmentsJson: String,
+        metaJson: String = "{}",
+    ): Boolean {
         init(context)
-        if (!(organise.name || organise.auto)) return false
+        val meta = runCatching { JSONObject(metaJson) }.getOrDefault(JSONObject())
+        val subject = meta.optString("subject").trim()
         val segs = runCatching {
             val a = JSONArray(segmentsJson)
             (0 until a.length()).map { val o = a.getJSONObject(it); Seg(o.optLong("s"), o.optLong("e"), o.optString("t")) }
@@ -685,7 +700,9 @@ object Queue {
         synchronized(store) {
             if (store.get(id) != null) return false
             val job = Job(id, System.currentTimeMillis()).apply {
-                name = title
+                // The recording's own file name when known, so sharing that
+                // file again is recognised; else the title it was saved under.
+                name = meta.optString("file").ifBlank { title }
                 status = Status.DONE
                 copied = true
                 prepared = true
@@ -693,14 +710,51 @@ object Queue {
                 cleared = true
                 recordedAt = startedAt
                 this.durationMs = durationMs
-                naming = "pending"
+                if (subject.isNotEmpty()) {
+                    // Restored already named: keep it, and count it in its subject.
+                    this.subject = subject
+                    theme = meta.optString("theme").ifBlank { title }
+                    number = meta.optInt("number")
+                    this.title = title
+                    naming = "done"
+                } else {
+                    naming = if (organise.name || organise.auto) "pending" else ""
+                }
             }
             store.add(job)
             store.writeResult(job, segs)
+            if (subject.isNotEmpty()) {
+                Naming.renumber(store.all(), organise.format).forEach { store.save(it) }
+                namesVersion++
+            }
         }
-        runner.kick()
-        TranscribeService.start(context)
+        if (subject.isEmpty() && (organise.name || organise.auto)) {
+            runner.kick()
+            TranscribeService.start(context)
+        }
         return true
+    }
+
+    /** Ids of every transcript the app knows, so the page only sends the ones it does not. */
+    fun knownIds(): String = synchronized(store) { JSONArray(store.all().map { it.id }).toString() }
+
+    /**
+     * A finished or queued recording with this file name. Names from a
+     * recorder carry the date and time ("12-11-2026 09.27.m4a"), so they are
+     * as good as a fingerprint; a generic name ("New recording.m4a") counts
+     * only when its size matches too.
+     */
+    private fun knownByName(fileName: String, size: Long): Job? {
+        val key = Naming.fold(Naming.stripExt(fileName))
+        if (key.isEmpty()) return null
+        val dated = Naming.dateFromName(fileName) != null
+        return synchronized(store) {
+            store.all().firstOrNull { j ->
+                j.status != Status.FAILED && j.status != Status.CANCELLED &&
+                    Naming.fold(Naming.stripExt(j.name)) == key &&
+                    (dated || (size > 0 && j.size == size))
+            }
+        }
     }
 
     /** Every named job, for the page to update titles and subjects in Your recordings. */
@@ -709,7 +763,8 @@ object Queue {
         synchronized(store) {
             for (j in store.all()) if (j.naming == "done") arr.put(
                 JSONObject().put("id", j.id).put("title", j.title).put("subject", j.subject)
-                    .put("number", j.number).put("theme", j.theme).put("recordedAt", j.recordedAt),
+                    .put("number", j.number).put("theme", j.theme).put("recordedAt", j.recordedAt)
+                    .put("file", j.name),
             )
         }
         return arr.toString()
