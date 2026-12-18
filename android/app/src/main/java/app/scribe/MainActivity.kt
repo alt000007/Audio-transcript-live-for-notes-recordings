@@ -13,11 +13,13 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
+import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.provider.Settings
 import android.util.Base64
 import android.webkit.JavascriptInterface
 import android.webkit.PermissionRequest
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
@@ -48,6 +50,9 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var web: WebView
     private var pendingStart = false
+    /** Title and session typed before Record was pressed, kept while the permission is asked. */
+    private var pendingTitle = ""
+    private var pendingSession = ""
 
     private lateinit var imports: File
 
@@ -78,7 +83,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private val askMic = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted && pendingStart) beginRecording() else if (!granted) {
+        if (granted && pendingStart) beginRecording(pendingTitle, pendingSession) else if (!granted) {
             toJs("window.__scribeError && window.__scribeError(${json("Microphone permission was declined. Scribe cannot record without it.")})")
         }
         pendingStart = false
@@ -128,10 +133,35 @@ class MainActivity : AppCompatActivity() {
         val name = Queue.displayName(this, uri)
         linkPrefs().edit().putString("uri", uri.toString()).putString("name", name).remove("error").apply()
         Diag.log("link", "linked $name")
+        // Filled from the library on disk straight away, and after every change.
+        Library.scheduleExport()
         toJs("window.__scribeDocLinked && window.__scribeDocLinked(${json(name)})")
     }
 
     private fun linkPrefs() = getSharedPreferences("scribe-link", MODE_PRIVATE)
+
+    /** The folder the automatic export keeps its files in. */
+    private val pickExportFolder = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val uri = result.data?.data
+        if (result.resultCode != RESULT_OK || uri == null) {
+            toJs("window.__scribeExportFolder && window.__scribeExportFolder(null)")
+            return@registerForActivityResult
+        }
+        val kept = runCatching {
+            contentResolver.takePersistableUriPermission(
+                uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+            )
+        }.isSuccess
+        if (!kept) {
+            toJs("window.__scribeError && window.__scribeError(${json("Scribe could not keep access to that folder. Choose a folder on the phone, or in Google Drive.")})")
+            return@registerForActivityResult
+        }
+        val name = runCatching { DocumentsContract.getTreeDocumentId(uri).substringAfter(':') }.getOrDefault("").ifEmpty { "Chosen folder" }
+        Library.setExportFolder(uri, name)
+        Diag.log("export", "folder chosen: $name")
+        toJs("window.__scribeExportFolder && window.__scribeExportFolder(${json(name)})")
+        pushQueue()
+    }
 
     /** Rewrites the linked file. Called from the page's bridge thread, never the UI one. */
     private fun writeLinked(text: String): Boolean {
@@ -221,6 +251,20 @@ class MainActivity : AppCompatActivity() {
                 override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? =
                     loader.shouldInterceptRequest(request.url)
 
+                /**
+                 * The page's renderer was killed or crashed. Without this the
+                 * whole app goes with it — recording included, before. Now the
+                 * recording is in its own service and file, so only the page
+                 * is rebuilt.
+                 */
+                override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+                    Diag.log("page", "renderer gone (crash=${detail.didCrash()}); reloading")
+                    pageReady = false
+                    runCatching { (view.parent as? android.view.ViewGroup)?.removeView(view); view.destroy() }
+                    ui.post { recreate() }
+                    return true
+                }
+
                 override fun onPageFinished(view: WebView, url: String) {
                     pageReady = true
                     Diag.log("page", "loaded")
@@ -285,6 +329,10 @@ class MainActivity : AppCompatActivity() {
         RecordingService.listener = { seg -> deliver(seg) }
         RecordingService.errorListener = { msg ->
             runOnUiThread { toJs("window.__scribeError && window.__scribeError(${json(msg)})") }
+        }
+        RecordingService.stateListener = { on ->
+            runOnUiThread { toJs("window.__scribeState && window.__scribeState($on)") }
+            pushQueue()
         }
     }
 
@@ -353,8 +401,6 @@ class MainActivity : AppCompatActivity() {
         RecordingService.levelListener = { level, speaking ->
             runOnUiThread { toJs("window.__scribeLevel && window.__scribeLevel($level, $speaking)") }
         }
-        // Anything captured while the activity was gone.
-        RecordingService.drainPending().forEach { deliver(it) }
         // Unfinished files carry on, and the list catches up with whatever
         // happened while the app was away.
         Queue.resume(this)
@@ -381,6 +427,7 @@ class MainActivity : AppCompatActivity() {
         RecordingService.levelListener = null
         RecordingService.listener = null
         RecordingService.errorListener = null
+        RecordingService.stateListener = null
         // The WebView is not destroyed while a recording is running, so the
         // upload loop keeps going; the service owns the microphone either way.
         super.onDestroy()
@@ -389,20 +436,62 @@ class MainActivity : AppCompatActivity() {
     private fun hasMic() =
         ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
 
-    private fun beginRecording() {
-        RecordingService.start(this)
+    private fun beginRecording(title: String, session: String) {
+        RecordingService.start(this, title, session)
         toJs("window.__scribeState && window.__scribeState(true)")
     }
 
-    /** Hands one encoded segment to the page, which uploads it as usual. */
+    /**
+     * Hands one live-preview piece to the page, to transcribe as you speak.
+     * Only a preview: the recording itself is already safe in its own file,
+     * so a piece the page is not there to take is simply dropped.
+     */
     private fun deliver(seg: RecordingService.Segment) {
-        val bytes = runCatching { seg.file.readBytes() }.getOrNull() ?: return
-        val b64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
+        val bytes = runCatching { seg.file.readBytes() }.getOrNull()
         seg.file.delete()
+        if (bytes == null || !pageReady) return
+        val b64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
         Diag.segmentsDelivered++
         runOnUiThread {
             toJs("window.__scribeSegment && window.__scribeSegment(${seg.index}, ${seg.startMs}, ${seg.endMs}, ${json(b64)})")
         }
+    }
+
+    /** Sends a file to another app through the share sheet. */
+    private fun shareFile(f: File, mime: String, title: String) {
+        val send = Intent(Intent.ACTION_SEND)
+            .setType(mime)
+            .putExtra(Intent.EXTRA_SUBJECT, title)
+            .putExtra(Intent.EXTRA_STREAM, FileProvider.getUriForFile(this, "$packageName.files", f))
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        runCatching { startActivity(Intent.createChooser(send, title)) }
+            .onFailure { toJs("window.__scribeError && window.__scribeError(${json("No app on this phone can receive a share.")})") }
+    }
+
+    /**
+     * One export, as the Export screen asked for it. Runs on the bridge's
+     * thread; only the share sheet needs the UI one.
+     */
+    private fun exportFor(optionsJson: String): String {
+        val o = runCatching { JSONObject(optionsJson) }.getOrDefault(JSONObject())
+        val r = Library.renderFor(optionsJson)
+        val out = JSONObject().put("count", r.count).put("name", r.name)
+        if (r.count == 0) return out.put("ok", false).put("error", "Nothing to export: no finished transcriptions match.").toString()
+        when (o.optString("action", "share")) {
+            "text" -> out.put("ok", true).put("text", String(r.bytes, Charsets.UTF_8))
+            "save" -> {
+                val where = Library.save(r)
+                out.put("ok", where != null).put("where", where ?: JSONObject.NULL)
+                if (where == null) out.put("error", "Could not save the file. Choose an export folder in Settings and try again.")
+            }
+            else -> {
+                val f = Library.shareFile(r)
+                runOnUiThread { shareFile(f, r.mime, r.name) }
+                out.put("ok", true)
+            }
+        }
+        Diag.log("export", "${o.optString("scope", "all")} ${o.optString("format", "md")} ${o.optString("action", "share")}: ${r.count}")
+        return out.toString()
     }
 
     /** Builds the picker intent, preferring the Storage Access Framework. */
@@ -563,12 +652,84 @@ class MainActivity : AppCompatActivity() {
         fun isRecording(): Boolean = RecordingService.isRunning
 
         @JavascriptInterface
-        fun startRecording() {
+        fun startRecording() = startRecordingWith("", "")
+
+        /** Starts recording; [title] and [session] are optional, typed before pressing Record. */
+        @JavascriptInterface
+        fun startRecordingWith(title: String, session: String) {
             runOnUiThread {
-                if (hasMic()) beginRecording()
-                else { pendingStart = true; askMic.launch(Manifest.permission.RECORD_AUDIO) }
+                if (hasMic()) beginRecording(title, session)
+                else {
+                    pendingStart = true; pendingTitle = title; pendingSession = session
+                    askMic.launch(Manifest.permission.RECORD_AUDIO)
+                }
             }
         }
+
+        /** The recording being made right now, if any. */
+        @JavascriptInterface
+        fun recordingJobId(): String = RecordingService.currentJobId ?: ""
+
+        /* ── the library: every finished transcription, kept on disk ── */
+
+        @JavascriptInterface
+        fun libraryInfo(): String = Library.libraryInfo()
+
+        @JavascriptInterface
+        fun jobNotes(id: String): String = Library.notesJson(id)
+
+        /** An edit made in the app (corrected text, notes), so exports have it too. */
+        @JavascriptInterface
+        fun updateTranscript(id: String, json: String): Boolean = Library.updateTranscript(id, json)
+
+        @JavascriptInterface
+        fun renameRecording(id: String, title: String): Boolean = Library.rename(id, title).also { pushQueue() }
+
+        @JavascriptInterface
+        fun setSession(idsJson: String, session: String): Int = Library.setSession(idsJson, session).also { pushQueue() }
+
+        /** Summary and key points for every transcription that has none yet. */
+        @JavascriptInterface
+        fun analyseAll(): Int = Library.analyseAll().also { pushQueue() }
+
+        /** Recordings recovered after the app was closed while recording. */
+        @JavascriptInterface
+        fun recoveredReport(): String = Library.recoveredReport()
+
+        /* ── export ── */
+
+        /** {scope: all|session|range|ids, format: md|txt|docx, action: share|save|text, ...} */
+        @JavascriptInterface
+        fun exportFile(optionsJson: String): String = exportFor(optionsJson)
+
+        @JavascriptInterface
+        fun exportStatus(): String = Library.exportSettings()
+
+        @JavascriptInterface
+        fun setExportSettings(json: String) { Library.setExportSettings(json); pushQueue() }
+
+        @JavascriptInterface
+        fun chooseExportFolder() {
+            runOnUiThread {
+                try {
+                    pickExportFolder.launch(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).addFlags(
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
+                            Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION,
+                    ))
+                } catch (e: ActivityNotFoundException) {
+                    toJs("window.__scribeError && window.__scribeError(${json("No app on this phone can choose a folder.")})")
+                }
+            }
+        }
+
+        /** Rewrites the automatic export (and the linked Drive file) now. @return how many transcriptions. */
+        @JavascriptInterface
+        fun exportNow(): Int = Library.exportNow()
+
+        /** Shares the whole library, as the automatic export has it. */
+        @JavascriptInterface
+        fun shareLatestExport(): String =
+            exportFor(JSONObject().put("scope", "all").put("format", Library.formats().first()).put("action", "share").toString())
 
         /** Opens the system picker directly, without going through the page's
          *  file input — which is inert in a WebView unless the host handles it,
@@ -810,6 +971,20 @@ class MainActivity : AppCompatActivity() {
                 RecordingService.stop(this@MainActivity)
                 toJs("window.__scribeState && window.__scribeState(false)")
             }
+        }
+
+        /** Forgets the export folder; the automatic export stops. */
+        @JavascriptInterface
+        fun clearExportFolder() {
+            getSharedPreferences("scribe-export", MODE_PRIVATE).getString("tree", null)?.let { u ->
+                runCatching {
+                    contentResolver.releasePersistableUriPermission(
+                        Uri.parse(u), Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+                    )
+                }
+            }
+            getSharedPreferences("scribe-export", MODE_PRIVATE).edit().remove("tree").remove("treeName").putBoolean("auto", false).apply()
+            pushQueue()
         }
     }
 }

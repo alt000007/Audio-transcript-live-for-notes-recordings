@@ -69,15 +69,18 @@ class TranscribeService : Service() {
 
         override fun onFinished(job: Job) {
             if (job.status == Status.DONE) finishedThisRun++ else if (job.status == Status.FAILED) failedThisRun++
-            if (Queue.notifyEach && job.status == Status.DONE) {
-                notifyDone(job.id.hashCode(), "Transcribed: ${job.name}", "Tap to open the transcript", job.id)
+            if (Queue.notifyReady && job.status == Status.DONE) {
+                notifyDone(job.id.hashCode(), "Ready: ${job.displayTitle()}", "Transcribed. Tap to open it.", job.id)
             }
             repaint()
         }
 
         override fun onIdle() {
             main.post {
-                if (Queue.notifyBatch && finishedThisRun + failedThisRun > 0) {
+                // With one notification per recording, the summary is only
+                // needed to say that something failed.
+                val summary = if (Queue.notifyReady) failedThisRun > 0 else finishedThisRun + failedThisRun > 0
+                if (Queue.notifyBatch && summary) {
                     val text = if (failedThisRun == 0) "Tap to open your transcripts"
                                else "$failedThisRun could not be finished — tap to see why"
                     val title = if (finishedThisRun == 1 && failedThisRun == 0) "Your transcription is ready"
@@ -112,7 +115,7 @@ class TranscribeService : Service() {
     }
 
     private fun progressNotification(): Notification {
-        val jobs = Queue.store.all().filter { !Status.finished(it.status) }
+        val jobs = Queue.store.all().filter { !Status.finished(it.status) && it.status != Status.RECORDING }
         val active = jobs.firstOrNull { it.status == Status.PROCESSING } ?: jobs.firstOrNull()
         val total = jobs.sumOf { it.chunks.size }
         val done = jobs.sumOf { it.chunksDone() }
@@ -219,6 +222,7 @@ class TranscribeService : Service() {
         private const val NOTIFY_PROGRESS = 2
         private const val NOTIFY_BATCH = 3
         private const val NOTIFY_NEW = 4
+        private const val NOTIFY_RECOVERED = 5
 
         /** @return false when Android refused to let the service start from here. */
         fun start(context: Context): Boolean {
@@ -233,6 +237,35 @@ class TranscribeService : Service() {
                 Queue.init(context)
                 Queue.runner.start()
                 false
+            }
+        }
+
+        /** A recording cut off by the app closing was saved after all, and is being transcribed. */
+        fun notifyRecovered(context: Context, count: Int, durationMs: Long) {
+            val m = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                m.createNotificationChannel(
+                    NotificationChannel(CHANNEL_DONE, "Finished transcriptions", NotificationManager.IMPORTANCE_DEFAULT),
+                )
+            }
+            val open = PendingIntent.getActivity(
+                context, NOTIFY_RECOVERED,
+                Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+            )
+            val b = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) Notification.Builder(context, CHANNEL_DONE)
+                    else @Suppress("DEPRECATION") Notification.Builder(context)
+            val min = (durationMs / 60_000).coerceAtLeast(if (durationMs > 0) 1 else 0)
+            runCatching {
+                m.notify(
+                    NOTIFY_RECOVERED,
+                    b.setContentTitle(if (count == 1) "Recording recovered" else "$count recordings recovered")
+                        .setContentText("Scribe closed while recording. ${if (min > 0) "$min min" else "What was recorded"} kept and being transcribed.")
+                        .setSmallIcon(android.R.drawable.stat_sys_upload_done)
+                        .setAutoCancel(true)
+                        .setContentIntent(open)
+                        .build(),
+                )
             }
         }
 

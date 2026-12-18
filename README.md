@@ -17,6 +17,100 @@ last and keeps everything. The first one after the old builds needs **one last
 uninstall** (they were each signed with a random key); copy anything you want
 to keep from the Notes tab first.
 
+### Recording in Scribe
+
+Press the microphone on the Record tab. Optionally type a **title** and a
+**study session** first (e.g. *Filosofia — exam prep*); recordings with the
+same session can be exported together.
+
+- The recording is in **Notes › Recordings** from its first second, marked
+  *Recording*, and its audio is **written to the phone as it records** (AAC in
+  a format that stays playable up to the last tenth of a second written). It
+  does not depend on the screen, the page or the internet.
+- Press stop (or *Stop* in the notification, or in the list): it goes straight
+  into the transcription queue — *Waiting*, then *Transcribing 40%*, then
+  *Done* — with no Groq key needed to record. Without a key it waits in the
+  list and is transcribed once you add one.
+- If Scribe is closed, killed, crashes or the phone switches off while
+  recording, **the next start finishes the file off at its last complete frame
+  and transcribes it**, and says so (*A recording was recovered: Scribe
+  14-12-2026 10.05 (47:12)*), with a notification. If Android restarts the
+  recorder by itself, recording carries on into a new entry, *(continued)*.
+- Recordings left behind by earlier versions: those kept the audio as short
+  pieces in the app's cache until the screen took them. On its first start,
+  1.7 looks for any such pieces, joins them back in order into one recording
+  per sitting and transcribes them, and tells you what it found. Pieces the
+  old screen had already taken were deleted by the old version and cannot be
+  brought back.
+- *Show the transcript live while recording* (Settings, off by default) also
+  transcribes as you speak, to read along. It is only a preview: what is
+  saved is the transcript of the full recording.
+
+### The Recordings list
+
+Notes › **Recordings** lists every recording made in Scribe and every file
+shared or imported, newest first: name, date, length and status —
+*Recording*, *Waiting*, *Transcribing n%*, *Done*, or *Failed* with the
+reason. Tap one to open its transcription (one still transcribing shows what
+is done so far). On a finished one, **…** gives *Rename*, *Add to a study
+session*, *Export this recording*, *Summarise it* and *Delete* (asks first);
+a failed one has **Retry**. **Select** picks several for Share / Save / Copy
+or to put them in a session. The queue's own list (to reorder or cancel) is
+under *Transcribing › Details*.
+
+The list is rebuilt from the app's own copy of every transcription (in
+`files/jobs`, which survives the page's storage being cleared). Before 1.7 a
+transcription the page's storage lost stayed lost; now it comes back by
+itself, and the app says so.
+
+### Automatic processing
+
+Every recording made in Scribe and every file shared to it (or chosen with
+*Choose a recording*) is transcribed by itself, in the background, with no
+button to press. Then, if Settings › **Summarise each new recording** is on
+(default), it gets a **short summary and its key points** (long lectures
+also get one section per part), shown at the top of its Notes and included in
+every export. *Summarise older recordings too* does the ones from before.
+You get a notification as each recording is ready (Settings, on by default).
+
+A failed transcription is **retried once by itself 10 minutes later**; if it
+fails again it stays *Failed* in the list with the reason and a Retry button.
+Rate limits and dropped connections are waits, never failures.
+
+Recordings that stay inside Xiaomi's Recorder cannot be picked up by any other
+app (see below); share them to Scribe and they are processed the same way.
+
+### Export
+
+Notes › Recordings › **Export**:
+
+- **What**: all transcriptions, one study session, a range of dates, the
+  recordings selected, or one recording.
+- **Format**: `.md`, `.txt` or `.docx` (Word; the browser version offers `.md`
+  and `.txt`).
+- **Share** (to Claude, Drive, mail…), **Save** (to the export folder if you
+  chose one, else `Download/Scribe/`), or **Copy**.
+
+It is **one file**, oldest first: a numbered contents list (*1. Filosofia 03 -
+Hegel — 12/11/2026 09:27 — 48:10 — Session*), then each recording under its
+own heading with *Recording 3 of 41 · date · length · session · file*, its
+summary and key points, and the timestamped transcript. The count at the top
+is the number in the list, so you, or Claude, can check nothing is missing.
+Every export is also a backup: *Restore transcripts from a file* reads it back.
+
+### Automatic export
+
+Settings › **Automatic export** › *Choose folder* (a folder on the phone, or
+in Google Drive via the picker's ☰ › Drive). Scribe then writes
+`Scribe - All transcriptions.md` (and `.txt`, and `.docx` if ticked) there,
+plus one file per study session (`Scribe - Session Filosofia esame.md`), and
+**rewrites them a few seconds after every finished transcription, name,
+summary, rename, session change, edit or deletion** — app open or not. It is
+never a one-time snapshot. The card shows when it was last written, how many
+transcriptions it holds and which files; *Update now* and **Share latest
+export** are there too. The Google Drive file from *Use your transcripts with
+Claude* is now kept up to date the same way, by the app itself.
+
 ### How the queue works
 
 1. Share one or many files to Scribe (or use *Choose a recording* / *Browse
@@ -40,7 +134,7 @@ to keep from the Notes tab first.
    or down. Statuses: *waiting* (with place in line), *working* (with
    progress), *done* (with how long it took), *failed* (with the reason).
 
-Finished files leave this list as soon as they are in **Your recordings**
+Finished files leave this list as soon as they are in **Recordings**
 (where they can be opened, selected and shared), so it only ever shows what
 is still going.
 
@@ -106,7 +200,7 @@ transcript and gives it a **subject** and a **theme**, and it is named
   subjects out and reuses the names it has already given.
 - **Name format** can be changed, e.g. `{subject}({n})({theme})`.
 
-The names appear in **Your recordings**, which now has a button per subject
+The names appear in **Recordings**, which now has a button per subject
 showing that subject's recordings in order.
 
 **Renaming the files themselves** (folder recorders only; on by default): Android only lets an app
@@ -123,15 +217,17 @@ daily allowance, far less than transcription uses.
 
 ### Using your transcripts with Claude
 
-- **Send some now**: Notes › Your recordings › **Select**, pick recordings
+- **Send some now**: Notes › Recordings › **Select**, pick recordings
   (tap a subject, then **All**, for a whole course), then **Share** › Claude.
   They go as one file: a contents list by subject, then each recording under
   a `## Filosofia 03 - Hegel` heading, each subject in recording order.
   **Save** puts the same file in `Download/Scribe/`; **Copy** copies it.
-- **Keep everything in Google Drive**: Settings › *Use your transcripts with
+- **Keep everything in Google Drive**: Settings › **Automatic export** ›
+  *Choose folder* › a Drive folder, or Settings › *Use your transcripts with
   Claude* › **Choose the file in Google Drive** (in the picker: ☰ › Drive ›
-  Save). Scribe rewrites that one file with the whole library whenever
-  something is added, named, edited or deleted. In any Claude chat with Google
+  Save). Scribe rewrites it with the whole library whenever something is
+  added, named, summarised, edited or deleted — in the background, from the
+  app's own copy, without the app being open. In any Claude chat with Google
   Drive connected, ask e.g. *"Using my Scribe transcripts in Drive, make me a
   study guide for Filosofia"*; the file is laid out so a subject can be found
   from its contents list.
@@ -140,7 +236,7 @@ daily allowance, far less than transcription uses.
 
 Settings › **Restore transcripts from a file** › *Choose a Scribe file*, and
 pick a file Scribe exported: the one it keeps in Google Drive, or one it
-shared or saved. Every transcript in it comes back into Your recordings
+shared or saved. Every transcript in it comes back into Recordings
 (ones already there are skipped), with its notes, subject and number. Each
 is also registered with the queue under its recording's file name, so when
 the recordings are shared again from Recorder they are **skipped before
@@ -158,10 +254,13 @@ name, so sharing that recording again transcribes it once more.
 | What | Where |
 |---|---|
 | Copied audio, queue, job states, each part's text | `/data/data/app.scribe/files/jobs/` (app-private). `order.json` is the queue; `<job>/job.json` its state; `<job>/chunks/cN.json` each part's transcript; `<job>/result.json` the finished one. Every write goes to a temp file and is renamed over the old one. Audio copies are deleted once a file is done (unless *Keep the app's copy* is on). |
-| Your recordings, notes, edits | The app's IndexedDB (`scribe-db`), as before |
+| Recordings made in Scribe | `files/jobs/<job>/source.aac`, written as it records; deleted once transcribed (unless *Keep the app's copy* is on) |
+| Summary and key points | `files/jobs/<job>/notes.json` (also notes made or edited in the app) |
+| Recordings, notes, edits | The app's IndexedDB (`scribe-db`), kept in step with `files/jobs`, which is the copy exports are made from and the list is rebuilt from |
+| Automatic export | The folder you chose (Settings › Automatic export) |
 | Groq key | Encrypted with a key held in the Android Keystore; never in plain text, never in the code. (Browser build: AES-GCM with a non-extractable WebCrypto key in IndexedDB.) |
 | Offline model | `Android/data/app.scribe/files/models/` |
-| Names, subjects, original file names (for restoring) | In each job's `job.json`, and the titles in Your recordings |
+| Names, subjects, original file names (for restoring) | In each job's `job.json`, and the titles in Recordings |
 
 ### Engines, cost and limits
 
@@ -209,16 +308,33 @@ and speed in the queue, so you can compare on your phone.
 - Engine *Automatic*; 2 files and 3 parts at once; 5-minute parts.
 - Silence trimming on, conservative: only the middle of pauses longer than
   0.8 s is removed, and only when the level is near the room's noise floor.
-- Notify when everything is done: on. Each file: off.
+- Notify as each recording is ready: on. Summary of a batch: only when
+  something failed.
+- Summaries: on for new recordings; older ones only when you ask
+  (*Summarise older recordings too*), since a whole backlog would use a day
+  of the free chat allowance. Notes you made in the app are never replaced
+  by a summary.
+- Live transcript while recording: off — the recording is saved and
+  transcribed after it stops. Turning it on doubles what is sent to Groq.
+- A failed transcription is retried by itself once, 10 minutes later.
+- Automatic export: off until you choose a folder; then `.md` and `.txt`,
+  plus one file per study session; oldest first. Written 4 seconds after the
+  last change, so a burst of changes writes once.
+- Recording format: 16 kHz mono AAC at 32 kbps in ADTS (`.aac`), about 14 MB
+  an hour; ADTS because a file cut off at any point is still readable, where
+  an `.m4a` is unreadable until it is closed properly.
+- After a crash or kill, a recording is recovered without asking. If Android
+  restarts the recorder within 5 minutes, recording carries on as a new
+  entry; after longer than that it does not start recording by itself.
 - Audio copies deleted after transcription; the transcript is kept.
 - "Clear finished" hides done jobs from the queue but remembers their
-  fingerprints. Deleting a recording from *Your recordings* forgets it, so
+  fingerprints. Deleting a recording from *Recordings* forgets it, so
   sharing it again transcribes it again.
 - The signing key is in the repo (`android/signing`) so builds can update each
   other. It is a sideload key for a personal app. To use a private one, add it
   as the `SCRIBE_KEYSTORE_B64` and `SCRIBE_KEYSTORE_PASSWORD` Actions secrets.
 - Organising: a recording under 3 seconds is skipped; a recording you delete
-  from Your recordings is not added again by the next scan; the subject's
+  from Recordings is not added again by the next scan; the subject's
   spelling is the one most of its recordings already use.
 - The queue lives in the Android app. The browser version keeps its simpler
   one-file-at-a-time importer (a web page cannot work in the background).

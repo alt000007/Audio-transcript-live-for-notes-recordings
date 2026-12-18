@@ -29,13 +29,13 @@ interface Preparer {
     fun prepare(job: Job, store: JobStore, onChunk: (Chunk) -> Unit, cancelled: () -> Boolean)
 }
 
-/** Work done on a file after it is transcribed: naming it by subject and theme. */
+/** Work done on a file after it is transcribed: naming it, or analysing it. */
 interface PostProcessor {
     /** Whether finished files should go through it at all. */
     fun enabled(): Boolean
     /** Null when it can run now; otherwise why not, in words. */
     fun unavailable(): String?
-    /** Marks the job's naming "done" itself. Throws like an engine does. */
+    /** Marks its own stage "done" on the job. Throws like an engine does. */
     fun process(job: Job)
 }
 
@@ -80,6 +80,8 @@ class JobRunner(
      */
     private val materializer: ((Job) -> Boolean)? = null,
     private val namer: PostProcessor? = null,
+    /** Summary and key points, after naming. */
+    private val analyzer: PostProcessor? = null,
 ) {
     interface Listener {
         fun onChange()
@@ -169,6 +171,7 @@ class JobRunner(
             if (!job.available) return
             job.status = Status.WAITING
             job.error = null
+            job.retryAt = 0
             for (c in job.chunks) if (c.status == "failed") { c.status = "pending"; c.attempts = 0; c.error = null }
             store.save(job)
         }
@@ -217,16 +220,26 @@ class JobRunner(
 
         val window: List<Job>
         var toName: Job? = null
+        var toAnalyse: Job? = null
+        val dueRetries = ArrayList<String>()
         synchronized(store) {
             val all = store.all()
-            val open = all.filter { !Status.finished(it.status) && it.available }
-            val copying = all.any { !Status.finished(it.status) && !it.available }
+            // A recording still being made is not work yet: its file is growing.
+            val open = all.filter { !Status.finished(it.status) && it.status != Status.RECORDING && it.available }
+            val copying = all.any { !Status.finished(it.status) && it.status != Status.RECORDING && !it.available }
             if (namer != null && namer.enabled() && namer.unavailable() == null) {
                 toName = all.firstOrNull { it.status == Status.DONE && it.naming == "pending" }
             }
+            // Analysis follows naming, so a recording is summarised under its final name.
+            if (toName == null && analyzer != null && analyzer.enabled() && analyzer.unavailable() == null) {
+                toAnalyse = all.firstOrNull { it.status == Status.DONE && it.analysis == "pending" && it.naming != "pending" }
+            }
+            // A failed file gets one more go by itself, a while later.
+            for (j in all) if (j.status == Status.FAILED && j.retryAt in 1..now) dueRetries.add(j.id)
+            val retrySoon = all.any { it.status == Status.FAILED && it.retryAt > 0 }
             if (open.isEmpty()) {
                 val busy = synchronized(lock) { preparing.isNotEmpty() || inFlight > 0 || namingBusy }
-                if (!busy && !copying && toName == null) return Pass.IDLE
+                if (!busy && !copying && toName == null && toAnalyse == null && !retrySoon) return Pass.IDLE
             }
             window = open.take(s.filesAtOnce.coerceIn(1, 4))
 
@@ -241,13 +254,20 @@ class JobRunner(
             }
         }
         finished.forEach { listener?.onFinished(it) }
+        for (id in dueRetries) {
+            synchronized(store) { store.get(id)?.let { it.autoRetries++; it.retryAt = 0; store.save(it) } }
+            Diag.log("queue", "retrying $id by itself")
+            retry(id)
+            anyChange = true
+        }
 
-        // Name finished files one at a time, alongside transcription.
-        toName?.let { job ->
+        // Name, then analyse, finished files one at a time, alongside transcription.
+        val post = toName?.let { it to namer!! } ?: toAnalyse?.let { it to analyzer!! }
+        post?.let { (job, stage) ->
             val start = synchronized(lock) {
                 if (namingBusy || now < nameWaitUntil) false else { namingBusy = true; true }
             }
-            if (start) pool.execute { runNaming(job) }
+            if (start) pool.execute { runPost(job, stage) }
         }
         if (window.isEmpty()) return Pass.WAIT
 
@@ -342,6 +362,7 @@ class JobRunner(
             for (job in store.all()) {
                 val note = when {
                     Status.finished(job.status) -> ""
+                    job.status == Status.RECORDING -> "Recording\u2026"
                     !job.available -> "Copying into the app…"
                     job !in window -> "Waiting"
                     engine == null && now < waitUntil ->
@@ -481,22 +502,23 @@ class JobRunner(
         }
     }
 
-    private fun runNaming(job: Job) {
+    private fun runPost(job: Job, stage: PostProcessor) {
+        val naming = stage === namer
         try {
-            namer!!.process(job)
+            stage.process(job)
         } catch (e: RateLimited) {
             nameWaitUntil = clock() + e.waitMs
-            Diag.log("naming", "rate limited, wait ${e.waitMs}ms")
+            Diag.log(if (naming) "naming" else "analysis", "rate limited, wait ${e.waitMs}ms")
         } catch (e: Transient) {
             nameWaitUntil = clock() + 30_000
         } catch (e: KeyRejected) {
             nameWaitUntil = clock() + 60_000
         } catch (e: Throwable) {
             synchronized(store) {
-                job.naming = "failed"
+                if (naming) job.naming = "failed" else { job.analysis = "failed"; job.analysisError = e.message ?: "Could not be analysed." }
                 store.save(job)
             }
-            Diag.log("naming", "${job.name}: ${e.message}")
+            Diag.log(if (naming) "naming" else "analysis", "${job.name}: ${e.message}")
         } finally {
             synchronized(lock) { namingBusy = false }
             changed()
@@ -513,10 +535,15 @@ class JobRunner(
         if (failed.isEmpty()) {
             job.status = Status.DONE
             job.error = null
+            job.retryAt = 0
             if (namer != null && namer.enabled() && job.naming.isEmpty()) job.naming = "pending"
+            if (analyzer != null && analyzer.enabled() && job.analysis.isEmpty()) job.analysis = "pending"
             store.finish(job, s.keepAudio)
         } else {
             // Keep everything that did work; Retry redoes only the failed parts.
+            // The first failure is retried by itself after a while — often a
+            // passing outage — before it is left for the user.
+            if (job.autoRetries < AUTO_RETRIES) job.retryAt = clock() + AUTO_RETRY_MS
             job.status = Status.FAILED
             job.error = "${failed.size} of ${job.chunks.size} parts failed: ${failed.first().error}"
             store.save(job)
@@ -526,6 +553,9 @@ class JobRunner(
 
     companion object {
         const val MAX_ATTEMPTS = 3
+        /** A failed file is retried by itself this many times, this long after failing. */
+        const val AUTO_RETRIES = 1
+        const val AUTO_RETRY_MS = 10 * 60 * 1000L
         /** A wait longer than this means the hourly or daily allowance is gone. */
         const val LONG_WAIT_MS = 5 * 60 * 1000L
 

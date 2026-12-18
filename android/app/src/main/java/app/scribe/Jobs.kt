@@ -31,6 +31,8 @@ import java.nio.file.StandardCopyOption
  */
 
 object Status {
+    /** Being recorded in Scribe right now; its audio file is still growing. */
+    const val RECORDING = "recording"
     const val WAITING = "waiting"
     const val PROCESSING = "processing"
     const val DONE = "done"
@@ -163,6 +165,23 @@ class Job(val id: String, val createdAt: Long) {
      */
     var copyUri = ""
 
+    /** Where it came from: "recording" (made in Scribe), "share", "library", "restored" or "page". */
+    var origin = ""
+    /** Recovered after the app was closed or killed while recording. */
+    var recovered = false
+    /** A name the user gave it; naming and renumbering leave it alone. */
+    var userTitle = ""
+    /** A study session it belongs to, for grouping and exporting together. */
+    var session = ""
+    /* Analysis, once transcribed: "" not asked for, "pending", "done", "failed". */
+    var analysis = ""
+    var analysisError = ""
+    /** When the notes (summary, key points) last changed, by analysis or by hand. */
+    var notesAt = 0L
+    /** A failed job is retried once by itself; these say whether, and when. */
+    var autoRetries = 0
+    var retryAt = 0L
+
     val chunks = ArrayList<Chunk>()
 
     /** Not persisted: what is happening right now, in words, for the list. */
@@ -175,7 +194,7 @@ class Job(val id: String, val createdAt: Long) {
     val available get() = copied || mediaUri.isNotEmpty()
 
     /** What to show: the name Scribe gave it, or the file's own. */
-    fun displayTitle() = title.ifEmpty { name.substringBeforeLast('.').ifEmpty { name } }
+    fun displayTitle() = title.ifEmpty { Naming.stripExt(name).ifEmpty { name } }
 
     fun liveActiveMs(now: Long) = activeMs + if (sessionStart > 0) now - sessionStart else 0
 
@@ -194,6 +213,9 @@ class Job(val id: String, val createdAt: Long) {
         .put("naming", naming).put("subject", subject).put("theme", theme).put("number", number)
         .put("title", title).put("originalName", originalName).put("appliedName", appliedName)
         .put("renamePending", renamePending).put("copyUri", copyUri)
+        .put("origin", origin).put("recovered", recovered).put("userTitle", userTitle).put("session", session)
+        .put("analysis", analysis).put("analysisError", analysisError).put("notesAt", notesAt)
+        .put("autoRetries", autoRetries).put("retryAt", retryAt)
         .put("chunks", JSONArray().apply { chunks.forEach { put(it.toJson()) } })
 
     /** What the page needs to draw the list — no transcript text. */
@@ -213,6 +235,8 @@ class Job(val id: String, val createdAt: Long) {
         .put("title", title).put("subject", subject).put("number", number).put("theme", theme)
         .put("recordedAt", recordedAt)
         .put("naming", naming).put("renamePending", renamePending).put("linked", mediaUri.isNotEmpty())
+        .put("origin", origin).put("recovered", recovered).put("session", session)
+        .put("analysis", analysis).put("analysisError", analysisError).put("retryAt", retryAt)
 
     companion object {
         fun fromJson(o: JSONObject): Job = Job(o.getString("id"), o.optLong("createdAt")).apply {
@@ -244,6 +268,15 @@ class Job(val id: String, val createdAt: Long) {
             appliedName = o.optString("appliedName")
             renamePending = o.optBoolean("renamePending")
             copyUri = o.optString("copyUri")
+            origin = o.optString("origin")
+            recovered = o.optBoolean("recovered")
+            userTitle = o.optString("userTitle")
+            session = o.optString("session")
+            analysis = o.optString("analysis")
+            analysisError = o.optString("analysisError")
+            notesAt = o.optLong("notesAt")
+            autoRetries = o.optInt("autoRetries")
+            retryAt = o.optLong("retryAt")
             val arr = o.optJSONArray("chunks") ?: JSONArray()
             for (i in 0 until arr.length()) chunks.add(Chunk.fromJson(arr.getJSONObject(i)))
         }
@@ -269,6 +302,8 @@ class JobStore(val root: File) {
     fun chunkAudio(job: Job, c: Chunk) = File(dir(job.id), c.file)
     private fun chunkResult(job: Job, index: Int) = File(chunkDir(job.id), "c$index.json")
     private fun resultFile(job: Job) = File(dir(job.id), "result.json")
+    private fun notesFile(job: Job) = File(dir(job.id), "notes.json")
+    private fun analysisPartsFile(job: Job) = File(dir(job.id), "analysis-parts.json")
 
     /**
      * Loads everything from disk and puts interrupted work back in line.
@@ -293,7 +328,7 @@ class JobStore(val root: File) {
             var changed = false
             // A recording from the phone's library is read again when its
             // turn comes; only a share's copy can be lost with the process.
-            if (!job.copied && job.mediaUri.isEmpty() && !Status.finished(job.status)) {
+            if (!job.copied && job.mediaUri.isEmpty() && !Status.finished(job.status) && job.status != Status.RECORDING) {
                 // The share's permission to read the file ended with the old
                 // process, so this one cannot be finished. Say so plainly.
                 job.status = Status.FAILED
@@ -399,6 +434,56 @@ class JobStore(val root: File) {
         if (!keepAudio) dropAudioLocked(job)
         writeJob(job)
     }
+
+    /**
+     * Recordings that were still being recorded when the app last stopped —
+     * closed, killed or crashed. Their audio file is complete up to the last
+     * frame written, so each is finished off and put in line to transcribe;
+     * one with no audio at all is dropped. Call only when nothing is
+     * recording in this process. @return the ones recovered.
+     */
+    @Synchronized
+    fun recoverInterrupted(sampleRate: Int): List<Job> {
+        val out = ArrayList<Job>()
+        for (job in jobs.values.toList()) {
+            if (job.status != Status.RECORDING) continue
+            val src = source(job)
+            val kept = if (src.exists()) Adts.trimToFrames(src) else 0L
+            if (kept < 1024) {
+                remove(job.id)
+                continue
+            }
+            job.durationMs = Adts.durationMs(src, Adts.sampleRateOf(src).takeIf { it > 0 } ?: sampleRate)
+            job.status = Status.WAITING
+            job.copied = true
+            job.recovered = true
+            job.size = kept
+            writeJob(job)
+            out.add(job)
+        }
+        return out
+    }
+
+    /** Summary, key points and topics, from analysis or written in the app. */
+    @Synchronized
+    fun notes(job: Job): JSONObject? = readJson(notesFile(job))
+
+    @Synchronized
+    fun writeNotes(job: Job, notes: JSONObject?) {
+        if (notes == null) notesFile(job).delete() else writeAtomic(notesFile(job), notes.toString())
+    }
+
+    /** Each analysed part, kept so an interrupted analysis resumes where it was. */
+    @Synchronized
+    fun analysisParts(job: Job): JSONObject = readJson(analysisPartsFile(job)) ?: JSONObject()
+
+    @Synchronized
+    fun saveAnalysisPart(job: Job, index: Int, part: JSONObject) {
+        writeAtomic(analysisPartsFile(job), analysisParts(job).put(index.toString(), part).toString())
+    }
+
+    @Synchronized
+    fun clearAnalysisParts(job: Job) { analysisPartsFile(job).delete() }
 
     /** A transcript that arrived whole, made elsewhere in the app. */
     @Synchronized

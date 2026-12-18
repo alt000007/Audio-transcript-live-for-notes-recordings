@@ -39,9 +39,16 @@ object Queue {
         private set
     @Volatile var trimSilence = true
         private set
-    @Volatile var notifyEach = false
+    /** A notification for each recording as soon as its transcript is ready. */
+    @Volatile var notifyReady = true
         private set
     @Volatile var notifyBatch = true
+        private set
+    /**
+     * Also transcribe a recording piece by piece while it is being made, to
+     * read along. Off by default: it sends the same audio to Groq twice.
+     */
+    @Volatile var livePreview = false
         private set
 
     /** The activity, while it exists, to repaint the list. */
@@ -80,6 +87,9 @@ object Queue {
     /** Bumped whenever any title changes, so the page knows to fetch them again. */
     @Volatile var namesVersion = 0
         private set
+
+    /** Something in the library changed — a name, a session, notes — so the page refetches it. */
+    fun touchLibrary() { namesVersion++ }
 
     private val classifier by lazy { Classifier({ SecureStore.get(app, KEY_NAME) }) }
 
@@ -220,6 +230,7 @@ object Queue {
     fun init(context: Context) {
         if (::store.isInitialized) return
         app = context.applicationContext
+        Library.init(app)
         loadSettings()
         store = JobStore(File(app.filesDir, "jobs"))
         store.load()
@@ -231,10 +242,16 @@ object Queue {
             { if (organise.copies && !settings.keepAudio) settings.copy(keepAudio = true) else settings },
             materializer = { job -> materialize(job) },
             namer = organiser,
+            analyzer = Library.analysisStage,
         )
         runner.listener = object : JobRunner.Listener {
             override fun onChange() { pageListener?.invoke(); serviceListener?.onChange() }
-            override fun onFinished(job: Job) { pageListener?.invoke(); serviceListener?.onFinished(job) }
+            override fun onFinished(job: Job) {
+                pageListener?.invoke()
+                serviceListener?.onFinished(job)
+                // Every finished transcription goes into the exports straight away.
+                if (job.status == Status.DONE) Library.scheduleExport()
+            }
             override fun onIdle() { pageListener?.invoke(); serviceListener?.onIdle() }
         }
         if (organise.auto) watchLibrary()
@@ -248,11 +265,20 @@ object Queue {
                 }
             }
         }
+        // A recording cut off by the app being closed or killed is finished
+        // off and transcribed; pieces left by older versions are rebuilt.
+        Library.recoverAtStart(app)
     }
 
-    fun hasUnfinished(): Boolean = store.all().any {
-        !Status.finished(it.status) ||
-            (organise.auto && it.status == Status.DONE && it.naming == "pending" && classifier.unavailable() == null)
+    fun hasUnfinished(): Boolean {
+        val canName = classifier.unavailable() == null
+        val canAnalyse = Library.analyse && Library.analysisStage.unavailable() == null
+        return store.all().any {
+            (!Status.finished(it.status) && it.status != Status.RECORDING) ||
+                (it.status == Status.FAILED && it.retryAt > 0) ||
+                ((organise.name || organise.auto) && it.status == Status.DONE && it.naming == "pending" && canName) ||
+                (canAnalyse && it.status == Status.DONE && it.analysis == "pending")
+        }
     }
 
     /** Starts the background service if there is anything to do. */
@@ -412,6 +438,14 @@ object Queue {
             .put("blocked", runner.blockedNote ?: JSONObject.NULL)
             .put("settings", settingsJson())
             .put("local", local.status())
+            .put("recording", RecordingService.currentJobId ?: JSONObject.NULL)
+            .put("recovered", JSONArray(Library.recoveredReport()))
+            .put("export", JSONObject(Library.exportSettings()))
+            .put("analysis", JSONObject()
+                .put("on", Library.analyse)
+                .put("blocked", Library.analysisStage.unavailable() ?: JSONObject.NULL)
+                .put("pending", store.all().count { it.analysis == "pending" })
+                .put("failed", store.all().count { it.analysis == "failed" }))
             .toString()
     }
 
@@ -430,7 +464,9 @@ object Queue {
         // the next scan must not bring it back.
         store.get(id)?.mediaUri?.takeIf { it.isNotEmpty() }?.let { ignoreMedia(it) }
         store.remove(id)
+        touchLibrary()
         pageListener?.invoke()
+        Library.scheduleExport()
     }
 
     /** Hides finished jobs from the list; they stay known so a re-share is caught. */
@@ -487,8 +523,10 @@ object Queue {
             keepAudio = o.optBoolean("keepAudio", false),
         )
         trimSilence = o.optBoolean("trimSilence", true)
-        notifyEach = o.optBoolean("notifyEach", false)
+        notifyReady = o.optBoolean("notifyReady", true)
         notifyBatch = o.optBoolean("notifyBatch", true)
+        livePreview = o.optBoolean("livePreview", false)
+        Library.analyse = o.optBoolean("analyse", true)
     }
 
     private fun settingsJson(): JSONObject = JSONObject()
@@ -496,9 +534,11 @@ object Queue {
         .put("uploadsAtOnce", settings.uploadsAtOnce)
         .put("engine", settings.engine)
         .put("trimSilence", trimSilence)
-        .put("notifyEach", notifyEach)
+        .put("notifyReady", notifyReady)
         .put("notifyBatch", notifyBatch)
         .put("keepAudio", settings.keepAudio)
+        .put("livePreview", livePreview)
+        .put("analyse", Library.analyse)
 
     /* ── the phone's library ── */
 
@@ -732,6 +772,7 @@ object Queue {
             runner.kick()
             TranscribeService.start(context)
         }
+        Library.scheduleExport()
         return true
     }
 

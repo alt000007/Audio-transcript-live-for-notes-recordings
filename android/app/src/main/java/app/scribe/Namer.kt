@@ -1,10 +1,6 @@
 package app.scribe
 
-import org.json.JSONArray
 import org.json.JSONObject
-import java.io.IOException
-import java.net.HttpURLConnection
-import java.net.URL
 import java.text.Normalizer
 import java.util.Calendar
 
@@ -115,7 +111,7 @@ object Naming {
                     .sortedWith(compareByDescending<Map.Entry<String, Int>> { it.value }.thenBy { if (it.key.first().isUpperCase()) 0 else 1 })
                     .first().key
                 ordered.forEachIndexed { i, j ->
-                    val title = format(pattern, subject, i + 1, width, j.theme)
+                    val title = j.userTitle.ifEmpty { format(pattern, subject, i + 1, width, j.theme) }
                     if (j.number != i + 1 || j.title != title || j.subject != subject) {
                         j.number = i + 1
                         j.subject = subject
@@ -138,16 +134,15 @@ object Naming {
  */
 class Classifier(
     private val key: () -> String?,
-    private val base: String = "https://api.groq.com/openai/v1/",
-    private val models: List<String> = MODELS,
+    base: String = "https://api.groq.com/openai/v1/",
+    models: List<String> = MODELS,
 ) {
-    @Volatile private var modelIndex = 0
+    private val chat = GroqChat(key, base, models)
 
     fun unavailable(): String? = if (key().isNullOrBlank()) "Add a free Groq key in Settings to name recordings" else null
 
     fun classify(transcript: String, userSubjects: List<String>, knownSubjects: List<String>, lang: String): Pair<String, String> {
-        val k = key()
-        if (k.isNullOrBlank()) throw KeyRejected("Add a free Groq key in Settings to name recordings")
+        if (key().isNullOrBlank()) throw KeyRejected("Add a free Groq key in Settings to name recordings")
         val text = Naming.excerpt(transcript)
         if (text.length < 20) return fallbackSubject(userSubjects, lang) to if (lang == "it") "Registrazione breve" else "Short recording"
 
@@ -165,71 +160,10 @@ Reply with JSON only: {"subject": "...", "theme": "..."}
 - Base both only on what is actually said. If it is unclear, use a general theme such as "Ripasso" or "Varie" rather than guessing.
 $rules""".trim()
 
-        while (true) {
-            val model = models[modelIndex.coerceAtMost(models.size - 1)]
-            val body = JSONObject()
-                .put("model", model)
-                .put("temperature", 0.1)
-                .put("response_format", JSONObject().put("type", "json_object"))
-                .put("messages", JSONArray()
-                    .put(JSONObject().put("role", "system").put("content", system))
-                    .put(JSONObject().put("role", "user").put("content", "Transcript excerpt:\n\n$text")))
-            if (model.startsWith("openai/gpt-oss")) body.put("reasoning_effort", "low")
-
-            val (code, reply, retryAfter) = post(k, body.toString())
-            when {
-                code in 200..299 -> return parse(reply, userSubjects, knownSubjects, lang)
-                code == 404 || (code == 400 && reply.contains("model", ignoreCase = true) && reply.contains("decommission", ignoreCase = true)) -> {
-                    // Retired model: step down the list.
-                    if (modelIndex >= models.size - 1) throw Fatal("None of the naming models are available on this Groq account.")
-                    modelIndex++
-                }
-                code == 429 -> {
-                    val stated = GroqEngine.retryDelayFrom(reply)
-                    val wait = maxOf(retryAfter ?: 0L, stated ?: 0L).takeIf { it > 0 } ?: 20_000L
-                    throw RateLimited(wait + 750, "Rate limit reached")
-                }
-                code == 401 -> throw KeyRejected("Groq rejected the key — check it in Settings")
-                code >= 500 -> throw Transient("Groq is having trouble ($code)")
-                else -> throw Fatal("Groq could not name this recording ($code)")
-            }
-        }
+        return parse(chat.json(system, "Transcript excerpt:\n\n$text", "name this recording"), userSubjects, knownSubjects, lang)
     }
 
-    private fun post(key: String, json: String): Triple<Int, String, Long?> {
-        val conn: HttpURLConnection
-        try {
-            conn = URL(base + "chat/completions").openConnection() as HttpURLConnection
-            conn.requestMethod = "POST"
-            conn.doOutput = true
-            conn.connectTimeout = 20_000
-            conn.readTimeout = 90_000
-            conn.setRequestProperty("Authorization", "Bearer $key")
-            conn.setRequestProperty("Content-Type", "application/json")
-            conn.outputStream.use { it.write(json.toByteArray(Charsets.UTF_8)) }
-        } catch (e: IOException) {
-            throw Transient("No connection (${e.javaClass.simpleName})")
-        }
-        try {
-            val code = try { conn.responseCode } catch (e: IOException) { throw Transient("No connection") }
-            val body = try {
-                (if (code in 200..299) conn.inputStream else conn.errorStream)?.bufferedReader()?.use { it.readText() } ?: ""
-            } catch (e: IOException) {
-                throw Transient("Connection dropped while reading the reply")
-            }
-            val retry = conn.getHeaderField("retry-after")?.toDoubleOrNull()?.let { (it * 1000).toLong() }
-            return Triple(code, body, retry)
-        } finally {
-            conn.disconnect()
-        }
-    }
-
-    private fun parse(reply: String, userSubjects: List<String>, knownSubjects: List<String>, lang: String): Pair<String, String> {
-        val content = runCatching {
-            JSONObject(reply).getJSONArray("choices").getJSONObject(0).getJSONObject("message").getString("content")
-        }.getOrNull() ?: throw Fatal("The naming model returned nothing.")
-        val o = runCatching { JSONObject(content.substring(content.indexOf('{'), content.lastIndexOf('}') + 1)) }.getOrNull()
-            ?: throw Fatal("The naming model did not return JSON.")
+    private fun parse(o: JSONObject, userSubjects: List<String>, knownSubjects: List<String>, lang: String): Pair<String, String> {
         var subject = clean(o.optString("subject"))
         var theme = clean(o.optString("theme"))
         if (subject.isEmpty()) subject = fallbackSubject(userSubjects, lang)
@@ -254,6 +188,6 @@ $rules""".trim()
 
     companion object {
         /** Best first; a retired one is skipped. */
-        val MODELS = listOf("openai/gpt-oss-120b", "openai/gpt-oss-20b", "llama-3.1-8b-instant")
+        val MODELS = GroqChat.MODELS
     }
 }

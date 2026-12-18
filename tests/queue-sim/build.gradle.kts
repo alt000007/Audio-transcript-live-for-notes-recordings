@@ -18,7 +18,8 @@ sourceSets {
             include(
                 "app/scribe/Jobs.kt", "app/scribe/JobRunner.kt", "app/scribe/Chunker.kt",
                 "app/scribe/GroqEngine.kt", "app/scribe/Namer.kt", "app/scribe/Diag.kt",
-                "Sim.kt", "NamingSim.kt", "Stubs.kt",
+                "app/scribe/GroqChat.kt", "app/scribe/Adts.kt", "app/scribe/Analyzer.kt", "app/scribe/Exporter.kt",
+                "Sim.kt", "NamingSim.kt", "LibrarySim.kt", "Stubs.kt",
             )
         }
     }

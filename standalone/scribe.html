@@ -137,6 +137,11 @@
   .job.failed .st { color: var(--live); }
   .check { display: flex; align-items: center; gap: 10px; font-size: 14px; cursor: pointer; }
   .check input { width: 18px; height: 18px; flex: none; }
+  .pill.rec { background: color-mix(in srgb, var(--live) 14%, transparent); color: var(--live); }
+  .pill.bad { background: color-mix(in srgb, var(--live) 12%, transparent); color: var(--live); }
+  .why { color: var(--live); }
+  .sheet { position: fixed; inset: 0; background: rgba(0,0,0,.35); display: flex; align-items: flex-end; z-index: 50; }
+  .sheet > .card { width: 100%; max-width: 640px; margin: 0 auto; border-radius: 14px 14px 0 0; }
   [hidden] { display: none !important; }
   @media (max-width: 420px) { .timer { font-size: 40px } }
 </style>
@@ -178,6 +183,12 @@
         <label for="title">Title</label>
         <input id="title" class="input" placeholder="e.g. Organic chemistry — week 4">
       </div>
+      <div class="field">
+        <label for="sessionname">Study session <span class="faint" style="font-weight:400">&mdash; optional</span></label>
+        <input id="sessionname" class="input" list="session-options" placeholder="e.g. Filosofia — exam prep">
+        <datalist id="session-options"></datalist>
+        <div class="hint">Recordings in the same session can be exported together as one file.</div>
+      </div>
       <div class="tiny faint mono" id="buildline" style="text-align:right">__BUILD_STAMP__</div>
       <div class="field" style="border-top:1px solid var(--border);padding-top:14px">
         <label for="importfile">Or import a recording</label>
@@ -209,20 +220,66 @@
         <span class="tiny faint" style="text-transform:uppercase;letter-spacing:.06em">Transcribing</span>
         <span class="row" style="gap:8px">
           <span class="tiny faint" id="queue-sum"></span>
+          <button class="btn sm" id="queue-toggle">Details</button>
           <button class="btn sm" id="queue-clear" hidden>Clear finished</button>
         </span>
       </div>
       <div id="queue-note" class="tiny muted" hidden></div>
       <div id="queue"></div>
     </div>
-    <div class="card" id="saved-card" hidden>
+    <div class="card stack" id="export-card" hidden>
+      <div class="row spread">
+        <strong style="font-size:15px">Export</strong>
+        <button class="btn sm" id="ex-close">Close</button>
+      </div>
+      <div class="field">
+        <label for="ex-scope">What to export</label>
+        <select id="ex-scope" class="input">
+          <option value="all">All transcriptions</option>
+          <option value="session">One study session</option>
+          <option value="range">A range of dates</option>
+          <option value="selected">The recordings I selected</option>
+          <option value="one">One recording</option>
+        </select>
+      </div>
+      <div class="field" id="ex-session-f" hidden>
+        <label for="ex-session">Session</label>
+        <select id="ex-session" class="input"></select>
+      </div>
+      <div class="row" id="ex-range-f" hidden>
+        <div class="field grow"><label for="ex-from">From</label><input id="ex-from" class="input" type="date"></div>
+        <div class="field grow"><label for="ex-to">To</label><input id="ex-to" class="input" type="date"></div>
+      </div>
+      <div class="field" id="ex-one-f" hidden>
+        <label for="ex-one">Recording</label>
+        <select id="ex-one" class="input"></select>
+      </div>
+      <div class="field">
+        <label>Format</label>
+        <div class="row" style="gap:16px">
+          <label class="check"><input type="radio" name="ex-format" value="md" checked> .md</label>
+          <label class="check"><input type="radio" name="ex-format" value="txt"> .txt</label>
+          <label class="check" id="ex-docx-l"><input type="radio" name="ex-format" value="docx"> .docx (Word)</label>
+        </div>
+      </div>
+      <div class="small" id="ex-count"></div>
+      <div class="row">
+        <button class="btn primary grow" id="ex-share">Share</button>
+        <button class="btn" id="ex-save">Save</button>
+        <button class="btn" id="ex-copy">Copy</button>
+      </div>
+      <div class="hint">One file, oldest first: a numbered list of every recording, then each one under its own heading with its name, date and length &mdash; so whoever reads it, Claude included, can check none is missing.</div>
+    </div>
+    <div class="card" id="saved-card">
       <div class="row spread" style="margin-bottom:8px">
-        <span class="tiny faint" style="text-transform:uppercase;letter-spacing:.06em">Your recordings</span>
+        <span class="tiny faint" style="text-transform:uppercase;letter-spacing:.06em">Recordings</span>
         <span class="row" style="gap:8px">
           <span class="tiny faint" id="saved-count"></span>
+          <button class="btn sm primary" id="export-open">Export</button>
           <button class="btn sm" id="saved-select">Select</button>
         </span>
       </div>
+      <div id="saved-note" class="tiny muted" style="margin-bottom:6px" hidden></div>
       <input id="saved-search" class="input" type="search" placeholder="Search titles and transcripts" style="margin-bottom:6px" hidden>
       <div id="saved-subjects" class="row" style="gap:6px;margin-bottom:6px" hidden></div>
       <div id="saved"></div>
@@ -232,6 +289,7 @@
         <button class="btn sm primary" id="sel-share">Share</button>
         <button class="btn sm" id="sel-copy">Copy</button>
         <button class="btn sm" id="sel-dl">Save</button>
+        <button class="btn sm" id="sel-session">Session</button>
       </div>
     </div>
     <div class="card">
@@ -297,6 +355,14 @@
 
   </section>
 
+  <div id="sheet" class="sheet" hidden>
+    <div class="card stack">
+      <strong id="sheet-title" style="font-size:15px;overflow-wrap:anywhere"></strong>
+      <div id="sheet-acts" class="stack"></div>
+      <button class="btn" id="sheet-close">Cancel</button>
+    </div>
+  </div>
+
   <!-- ───────────── Settings ───────────── -->
   <section id="p-set" hidden>
     <div class="card stack">
@@ -345,10 +411,35 @@
         <div class="hint">Audio is cut at natural pauses; this is the cap for speakers who never pause.</div>
       </div>
     </div>
+    <div class="card stack" id="autoexport-card" hidden>
+      <strong style="font-size:15px">Automatic export</strong>
+      <div class="small">
+        Scribe keeps one combined file of every transcription in a folder you choose, and rewrites it after
+        every new transcription, name, summary or edit &mdash; with the app open or not. Choose a folder in
+        Google Drive to have it everywhere, Claude included.
+      </div>
+      <label class="check"><input type="checkbox" id="ax-on"> Keep an export up to date automatically</label>
+      <div class="row">
+        <button class="btn sm primary" id="ax-folder">Choose folder</button>
+        <span class="small grow" id="ax-folder-v"></span>
+      </div>
+      <div class="row" style="gap:16px">
+        <span class="small">Formats</span>
+        <label class="check"><input type="checkbox" id="ax-md"> .md</label>
+        <label class="check"><input type="checkbox" id="ax-txt"> .txt</label>
+        <label class="check"><input type="checkbox" id="ax-docx"> .docx</label>
+      </div>
+      <label class="check"><input type="checkbox" id="ax-sessions"> Also one file per study session</label>
+      <div class="row">
+        <button class="btn sm" id="ax-now">Update now</button>
+        <button class="btn sm" id="ax-share">Share latest export</button>
+      </div>
+      <div class="hint" id="ax-status"></div>
+    </div>
     <div class="card stack" id="claude-card" hidden>
       <strong style="font-size:15px">Use your transcripts with Claude</strong>
       <div class="small">
-        <strong>Send some now.</strong> In Notes &rsaquo; Your recordings, tap <em>Select</em> and pick recordings
+        <strong>Send some now.</strong> In Notes &rsaquo; Recordings, tap <em>Select</em> and pick recordings
         &mdash; tap a subject and then <em>All</em> for a whole course &mdash; then <em>Share</em> &rsaquo; Claude.
         They arrive as one file, grouped by subject and in order.
       </div>
@@ -369,7 +460,7 @@
       <strong style="font-size:15px">Restore transcripts from a file</strong>
       <div class="small">
         Give Scribe a file it exported &mdash; the one it keeps in Google Drive, or one it shared or saved &mdash;
-        and the transcripts in it come back into Your recordings. Their recordings are then recognised when you
+        and the transcripts in it come back into Recordings. Their recordings are then recognised when you
         share them again, so nothing is transcribed twice.
       </div>
       <div class="row">
@@ -470,7 +561,14 @@
         <div class="hint">Long files are cut into 5-minute parts that transcribe side by side. More is faster until Groq&rsquo;s free limits push back; the app then waits and carries on by itself.</div>
       </div>
       <label class="check"><input type="checkbox" id="q-trim" checked> Shorten long silences before sending</label>
-      <label class="check"><input type="checkbox" id="q-each"> Notify me when each file is done</label>
+      <label class="check"><input type="checkbox" id="q-analyse" checked> Summarise each new recording &mdash; a short summary and the key points</label>
+      <div class="row" style="margin-top:-4px">
+        <button class="btn sm" id="q-analyse-all">Summarise older recordings too</button>
+        <span class="tiny faint" id="q-analyse-v"></span>
+      </div>
+      <label class="check"><input type="checkbox" id="q-preview"> Show the transcript live while recording</label>
+      <div class="hint" style="margin-top:-6px">Off: the recording is saved on the phone as it records and transcribed in one go when you stop. On: you can also read along while recording, which sends the audio to Groq twice.</div>
+      <label class="check"><input type="checkbox" id="q-each" checked> Notify me when each recording is ready</label>
       <label class="check"><input type="checkbox" id="q-batch" checked> Notify me when everything is done</label>
       <label class="check"><input type="checkbox" id="q-keep"> Keep the app&rsquo;s copy of the audio afterwards</label>
       <div class="row">
@@ -911,17 +1009,23 @@ function b64ToBlob(b64, type) {
   return new Blob([bytes], { type });
 }
 
-/** Called by the app as each segment is encoded. */
+/**
+ * A live-preview piece from the app, when "Show the transcript live" is on.
+ * Only ever added to the recording being made — before, a piece landed in
+ * whatever recording happened to be open. The recording itself is the file
+ * the app writes; this is a preview and is never saved as the transcript.
+ */
 window.__scribeSegment = (index, startMs, endMs, b64) => {
-  if (!session) return;
-  session.segments.push({
+  const s = liveSession;
+  if (!s) return;
+  s.segments.push({
     index, startMs, endMs,
     blob: b64ToBlob(b64, 'audio/mp4'),
     text: '', status: 'pending', attempts: 0, error: null,
   });
-  session.segments.sort((a, b) => a.index - b.index);
-  renderLive(); renderNotesHeader();
-  drain();
+  s.segments.sort((a, b) => a.index - b.index);
+  if (session === s) { renderLive(); renderNotesHeader(); }
+  enqueue(s);
 };
 
 /** Called by the app when recording actually starts or stops, including when
@@ -1560,6 +1664,8 @@ let noKeyBanner = null;
 let stallBanner = null;
 let rec = null, speech = null, meter = null, interim = '';
 let nativeRecording = false;
+/** The recording the app is making right now: a live preview, not a saved transcript. */
+let liveSession = null;
 let elapsed = 0, tickTimer = null;
 
 /* Every session with audio still waiting to be transcribed, which is not the
@@ -1583,7 +1689,7 @@ function pendingCount(s) {
 }
 /** Recordings still transcribing that are not the one on screen. */
 function backlog() {
-  return draining.filter((s) => s !== session && pendingCount(s) > 0);
+  return draining.filter((s) => s !== session && !s.preview && pendingCount(s) > 0);
 }
 
 function enqueue(s) {
@@ -1699,7 +1805,9 @@ function renderLive() {
     ? `<div class="tline pending"><span class="ts"></span><span class="tx grow">${escapeHtml(interim)}</span></div>`
     : '';
   if (!segs.length && !interim) {
-    host.innerHTML = session
+    host.innerHTML = session && session.preview
+      ? `<p class="faint small" style="text-align:center;padding:26px 0">${escapeHtml(previewLine(session))}</p>`
+      : session
       ? `<p class="faint small" style="text-align:center;padding:26px 0">Listening — ${
           activeEngine() === 'webspeech' ? 'words appear as you speak' : 'text appears after the first pause'}.</p>`
       : '';
@@ -1714,6 +1822,19 @@ function renderLive() {
   }).join('') + interimLine + '</div>';
   if (rec || speech) host.scrollIntoView({ behavior: 'smooth', block: 'end' });
   renderTranscriptTab();
+}
+
+/** Where a recording made in the app has got to, in words. */
+function previewLine(s) {
+  if (s === liveSession) {
+    return (queueState.settings || {}).livePreview
+      ? 'Recording — saved on the phone as it records. Text appears after the first pause.'
+      : 'Recording — saved on the phone as it records. It is transcribed as soon as you stop.';
+  }
+  const j = queueJob(s.id);
+  if (!j) return 'Saved. It is being transcribed and opens here when it is ready.';
+  if (j.status === 'failed') return 'Could not be transcribed: ' + (j.error || 'unknown error') + ' — use Retry in Recordings.';
+  return 'Saved. ' + jobStatusLine(j) + '.';
 }
 
 /** Shown when a recording finished but produced no words. Saying "no
@@ -1781,19 +1902,34 @@ function renderNotes() {
       : '<div class="empty"><h3>No notes yet</h3><p>Press Generate notes to group this recording into topics. The raw transcript always stays untouched underneath.</p></div>';
     return;
   }
-  const n = session.notes;
+  const n = normaliseNotes(session.notes);
   host.innerHTML =
     (n.summary ? `<div class="card" style="margin-bottom:18px">
       <div class="tiny faint" style="text-transform:uppercase;letter-spacing:.06em;margin-bottom:6px">Summary</div>
       <div>${escapeHtml(n.summary)}</div></div>` : '')
+    + (n.keyPoints.length ? `<div class="card" style="margin-bottom:18px">
+      <div class="tiny faint" style="text-transform:uppercase;letter-spacing:.06em;margin-bottom:6px">Key points</div>
+      <ul style="margin:0;padding-left:20px">${n.keyPoints.map((b) => `<li>${escapeHtml(b)}</li>`).join('')}</ul></div>` : '')
     + n.topics.map((t) => `<section class="topic"><h3>${escapeHtml(t.heading)}</h3>
         <div class="tiny faint mono">${fmt(t.startMs)}</div>
-        <ul>${t.bullets.map((b) => `<li>${escapeHtml(b)}</li>`).join('')}</ul></section>`).join('')
+        <ul>${(t.bullets || []).map((b) => `<li>${escapeHtml(b)}</li>`).join('')}</ul></section>`).join('')
     + (n.corrections.length ? `<details class="card"><summary style="cursor:pointer;font-weight:600;font-size:14px">
         ${n.corrections.length} term${n.corrections.length === 1 ? '' : 's'} corrected</summary>
         <p class="tiny faint" style="margin-top:8px">Words the model believes the recogniser misheard. Check these against the raw transcript if something looks wrong.</p>
         <ul class="small" style="margin-bottom:0">${n.corrections.map((c) =>
           `<li><span class="faint">“${escapeHtml(c.from)}”</span> → <strong>${escapeHtml(c.to)}</strong></li>`).join('')}</ul></details>` : '');
+}
+
+/** Notes from anywhere — made here, by the app's analysis, or restored — in one shape. */
+function normaliseNotes(n) {
+  n = n || {};
+  return {
+    ...n,
+    summary: n.summary || '',
+    keyPoints: Array.isArray(n.keyPoints) ? n.keyPoints : [],
+    topics: Array.isArray(n.topics) ? n.topics : [],
+    corrections: Array.isArray(n.corrections) ? n.corrections : [],
+  };
 }
 
 function escapeHtml(s) {
@@ -1804,8 +1940,9 @@ function escapeHtml(s) {
 function toMarkdown() {
   const out = [`# ${session.title}`, '', `*${new Date(session.startedAt).toLocaleString()} · ${fmt(session.durationMs)}*`, ''];
   if (session.notes) {
-    const n = session.notes;
+    const n = normaliseNotes(session.notes);
     if (n.summary) out.push('## Summary', '', n.summary, '');
+    if (n.keyPoints.length) out.push('## Key points', '', ...n.keyPoints.map((k) => `- ${k}`), '');
     for (const t of n.topics) {
       out.push(`## ${t.heading}`, '', `*${fmt(t.startMs)}*`, '');
       for (const b of t.bullets) out.push(`- ${b}`);
@@ -1824,7 +1961,9 @@ function toMarkdown() {
 
 /* ══════════════ saved sessions (text only) ══════════════ */
 function saveSession(s = session) {
-  if (!s || !doneText(s)) return;
+  // A recording made in the app is saved by the app, as audio, from its
+  // first second; the page's live preview of it is not the transcript.
+  if (!s || s.preview || !doneText(s)) return;
   if (!s.id) s.id = rid();
   const row = {
     id: s.id,
@@ -1840,7 +1979,9 @@ function saveSession(s = session) {
   };
   // Editing a transcript or adding notes must not cost it its subject and number.
   const prev = savedRows.find((r) => r.id === row.id);
-  if (prev) for (const k of ['subject', 'number', 'theme', 'engine']) if (prev[k] !== undefined) row[k] = prev[k];
+  if (prev) for (const k of ['subject', 'number', 'theme', 'engine', 'session', 'sourceName', 'notesAt', 'analysis', 'origin', 'recovered']) {
+    if (prev[k] !== undefined) row[k] = prev[k];
+  }
   // Keep the in-memory copy in step immediately; the write is confirmed after.
   const i = savedRows.findIndex((r) => r.id === row.id);
   if (i >= 0) savedRows[i] = row; else savedRows.unshift(row);
@@ -1854,7 +1995,24 @@ function saveSession(s = session) {
   // Recorded in Scribe: hand it to the app's naming, which shared files get.
   // The app ignores one it already has, so saving again is harmless.
   if (NATIVE && s.engine === 'native' && !s.fromQueue && !(recordingNow() && s === session)) adoptRow(row);
+  else if (NATIVE) pushRowToNative(row);
   scheduleDocExport();
+}
+
+/**
+ * A transcript edited, corrected or given notes here: the app's copy gets the
+ * change too, so the exports it writes have it.
+ */
+function pushRowToNative(row) {
+  if (!hasNative('updateTranscript')) return;
+  let known = [];
+  try { known = JSON.parse(callNative('knownIds') || '[]'); } catch {}
+  if (!known.includes(row.id)) { adoptRow(row); return; }
+  row.notesAt = Date.now();
+  callNative('updateTranscript', row.id, JSON.stringify({
+    segments: (row.segments || []).map((x, i, a) => ({ s: x.startMs || 0, e: (a[i + 1] || x).startMs || x.startMs || 0, t: x.text })),
+    ...(row.notes ? { notes: { ...row.notes, source: row.notes.source || 'page' } } : {}),
+  }));
 }
 
 async function deleteSaved(id) {
@@ -1871,18 +2029,24 @@ async function deleteSaved(id) {
 /** Rebuilds a viewable session from a stored row. */
 function openSaved(row) {
   closePanels();
-  session = {
+  session = sessionFromRow(row);
+  renderLive(); renderNotesHeader(); renderNotes(); renderSaved();
+  show('notes');
+}
+
+function sessionFromRow(row) {
+  return {
     id: row.id, title: row.title, startedAt: row.startedAt, durationMs: row.durationMs,
     notes: row.notes, incomplete: row.incomplete, engine: 'whisper', processingMs: row.processingMs || 0,
     segments: (row.segments || []).map((x, i) => ({ ...x, index: i, status: 'done', blob: null, attempts: 0, error: null })),
   };
-  renderLive(); renderNotesHeader(); renderNotes(); renderSaved();
-  show('notes');
 }
 
 function transcriptOf(row) {
   return (row.segments || []).map((x) => x.text).filter(Boolean).join(' ');
 }
+
+let lastSavedHtml = '';
 
 function renderSaved() {
   const host = $('saved');
@@ -1892,12 +2056,24 @@ function renderSaved() {
   // Recordings still being transcribed belong in the same list, so nothing
   // the user is waiting on is invisible.
   const live = draining
-    .filter((x) => pendingCount(x) > 0)
+    .filter((x) => !x.preview && pendingCount(x) > 0)
     .map((x) => ({ id: x.id, title: x.title, startedAt: x.startedAt, durationMs: x.durationMs,
                    working: pendingCount(x), notes: x.notes, segments: [] }));
-  const all = [...live, ...savedRows.filter((r) => !live.some((l) => l.id === r.id))];
+  // Everything the app has that is not finished yet — being recorded,
+  // waiting, transcribing, failed — with its state.
+  const jobs = inflightRows();
+  const known = new Set([...live, ...jobs].map((l) => l.id));
+  const all = [...live, ...jobs, ...savedRows.filter((r) => !known.has(r.id))];
 
-  card.hidden = all.length === 0;
+  card.hidden = false;
+  const note = $('saved-note');
+  if (note) {
+    const hidden = NATIVE ? queueState.hiddenWaiting || 0 : 0;
+    note.hidden = !(all.length === 0 || hidden);
+    note.textContent = all.length === 0
+      ? (savedLoaded ? 'Nothing yet. Record on the Record tab, or share recordings to Scribe; each one appears here straight away.' : 'Loading…')
+      : `And ${hidden} more waiting their turn.`;
+  }
   const search = $('saved-search');
   if (search) search.hidden = all.length < 4 && !search.value;
   const q = search ? foldText(search.value.trim()) : '';
@@ -1908,40 +2084,80 @@ function renderSaved() {
   if (subjectFilter) rows = rows.filter((r) => r.subject === subjectFilter).sort((a, b) => (a.number || 0) - (b.number || 0));
   const count = $('saved-count');
   if (count) count.textContent = !all.length ? '' : q ? `${rows.length} of ${all.length}` : `${all.length}`;
-  shownRows = rows.filter((r) => !r.working);
+  shownRows = rows.filter((r) => !r.working && !r.job);
   renderSelectionBar();
   if (!rows.length) {
     host.innerHTML = q ? '<div class="small faint" style="padding:10px 0">Nothing matches that.</div>' : '';
+    lastSavedHtml = '';
     return;
   }
 
-  host.innerHTML = rows.map((r, i) => {
+  const html = rows.map((r, i) => {
     const words = r.segments ? r.segments.reduce((n, x) => n + (x.text ? x.text.trim().split(/\s+/).length : 0), 0) : 0;
+    const j = r.job;
+    const dur = j && j.status === 'recording' && nativeRecording && liveSession && liveSession.id === j.id ? elapsed : r.durationMs;
     const bits = [
       new Date(r.startedAt).toLocaleDateString([], { day: 'numeric', month: 'short' }),
-      r.durationMs ? fmt(r.durationMs) : '',
+      dur ? fmt(dur) : '',
       words ? `${words.toLocaleString()} words` : '',
+      !j && !r.working && words ? 'done' : '',
     ].filter(Boolean).join(' · ');
+    const an = r.analysis;
     const tags =
+      (j ? jobPill(j) : '') +
       (r.working ? `<span class="pill">${r.working} transcribing</span>` : '') +
-      (r.notes ? '<span class="pill ok">Notes</span>' : '') +
+      (r.notes ? `<span class="pill ok">${normaliseNotes(r.notes).keyPoints.length || normaliseNotes(r.notes).summary ? 'Summary' : 'Notes'}</span>`
+        : an === 'pending' ? '<span class="pill">Summarising…</span>'
+        : an === 'failed' ? '<span class="pill warn">No summary</span>' : '') +
+      (r.session ? `<span class="pill">${escapeHtml(r.session)}</span>` : '') +
+      (r.recovered || (j && j.recovered) ? '<span class="pill warn">Recovered</span>' : '') +
       (r.incomplete ? '<span class="pill warn">Partial</span>' : '');
-    const pick = selecting && !r.working
+    const why = j && (j.status === 'failed' || j.status === 'cancelled')
+      ? `<span class="tiny why" style="display:block;margin-top:3px">${escapeHtml(jobStatusLine(j))}${j.retryAt ? ` Trying again by itself at ${new Date(j.retryAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}.` : ''}</span>`
+      : j && j.status !== 'recording' ? `<span class="tiny faint" style="display:block;margin-top:3px">${escapeHtml(jobStatusLine(j))}</span>` : '';
+    const pick = selecting && !r.working && !j
       ? `<input type="checkbox" data-pick="${i}" ${selected.has(r.id) ? 'checked' : ''} style="width:20px;height:20px;flex:none;margin-top:2px" aria-label="Select">`
       : '';
+    const acts = selecting ? '' : j ? jobActs(j, i) : `<span class="row" style="gap:6px;flex:none">
+        <button class="btn sm" data-copy="${i}" ${r.working ? 'disabled' : ''}>Copy</button>
+        ${r.working ? '' : `<button class="btn sm" data-more="${i}" aria-label="More">&hellip;</button>`}
+        <button class="btn sm danger" data-del="${i}" aria-label="Delete">&times;</button>
+      </span>`;
     return `<div class="sess" style="align-items:flex-start;flex-wrap:wrap">
       ${pick}
       <button class="grow" data-open="${i}" style="text-align:left;background:none;border:0;padding:0;cursor:pointer;color:inherit;min-width:0">
         <span class="t" style="display:block">${escapeHtml(r.title)}</span>
         <span class="tiny faint" style="display:block">${bits}</span>
-        ${tags ? `<span class="row" style="gap:5px;margin-top:4px">${tags}</span>` : ''}
+        ${tags ? `<span class="row" style="gap:5px;margin-top:4px;flex-wrap:wrap">${tags}</span>` : ''}
+        ${why}
       </button>
-      ${selecting ? '' : `<span class="row" style="gap:6px;flex:none">
-        <button class="btn sm" data-copy="${i}" ${r.working ? 'disabled' : ''}>Copy</button>
-        <button class="btn sm danger" data-del="${i}" aria-label="Delete">&times;</button>
-      </span>`}
+      ${acts}
     </div>`;
   }).join('');
+  // The app reports several times a second while working. Rebuilding an
+  // unchanged list each time ate taps and fought scrolling.
+  if (html === lastSavedHtml && host.firstChild) return;
+  lastSavedHtml = html;
+  host.innerHTML = html;
+
+  host.querySelectorAll('[data-job]').forEach((el) => {
+    el.onclick = () => {
+      const r = rows[+el.dataset.i];
+      const what = el.dataset.job;
+      if (what === 'remove') {
+        if (!confirm(`Remove "${r.title}"? Its recording is deleted from Scribe and it will not be transcribed.`)) return;
+        callNative('removeJob', r.id);
+      } else if (what === 'stop') {
+        stopRecording();
+      } else {
+        callNative(what === 'retry' ? 'retryJob' : 'cancelJob', r.id);
+      }
+      refreshQueue();
+    };
+  });
+  host.querySelectorAll('[data-more]').forEach((el) => {
+    el.onclick = () => openRowMenu(rows[+el.dataset.more]);
+  });
 
   host.querySelectorAll('[data-pick]').forEach((el) => {
     el.onchange = () => { toggleSelected(rows[+el.dataset.pick].id, el.checked); };
@@ -1959,8 +2175,12 @@ function renderSaved() {
         return;
       }
       // One still transcribing is a live object, not a stored row.
-      const liveOne = draining.find((x) => x.id === r.id);
+      const liveOne = draining.find((x) => x.id === r.id && !x.preview);
       if (liveOne) { session = liveOne; renderLive(); renderNotesHeader(); renderNotes(); show('notes'); }
+      else if (r.job && r.job.status === 'recording') {
+        if (liveSession) { session = liveSession; renderLive(); renderNotesHeader(); renderNotes(); }
+        show('rec');
+      } else if (r.job) openJob(r.id);
       else openSaved(r);
     };
   });
@@ -1993,6 +2213,117 @@ function renderSaved() {
   });
 }
 
+/** The app's unfinished files, as rows of the Recordings list. */
+function inflightRows() {
+  if (!NATIVE) return [];
+  return (queueState.jobs || [])
+    .filter((j) => j.status !== 'done' || !(j.imported || savedRows.some((r) => r.id === j.id)))
+    .map((j) => ({
+      id: j.id, title: j.title || jobTitle(j), startedAt: j.recordedAt || j.createdAt, durationMs: j.durationMs || 0,
+      job: j, segments: [], notes: null, session: j.session || '', recovered: j.recovered,
+    }));
+}
+
+function jobPill(j) {
+  switch (j.status) {
+    case 'recording': return '<span class="pill rec">&#9679; Recording</span>';
+    case 'waiting': return '<span class="pill">Waiting</span>';
+    case 'processing': return `<span class="pill">Transcribing ${Math.round((jobProgress(j) || 0) * 100)}%</span>`;
+    case 'failed': return '<span class="pill bad">Failed</span>';
+    case 'cancelled': return '<span class="pill warn">Cancelled</span>';
+    case 'done': return '<span class="pill ok">Done</span>';
+    default: return '';
+  }
+}
+
+function jobActs(j, i) {
+  const b = (what, label, cls = '') => `<button class="btn sm ${cls}" data-job="${what}" data-i="${i}">${label}</button>`;
+  const out = [];
+  if (j.status === 'recording') out.push(b('stop', 'Stop', 'danger'));
+  if (j.status === 'failed' || j.status === 'cancelled') out.push(b('retry', 'Retry', 'primary'), b('remove', '&times;', 'danger'));
+  if (j.status === 'waiting' || j.status === 'processing') out.push(b('cancel', 'Cancel'));
+  return out.length ? `<span class="row" style="gap:6px;flex:none">${out.join('')}</span>` : '';
+}
+
+/* ── one recording's actions: rename, session, export, delete ── */
+
+function openRowMenu(r) {
+  const acts = [
+    ['rename', 'Rename'],
+    ['session', r.session ? `Study session: ${r.session}` : 'Add to a study session'],
+    ['export', 'Export this recording'],
+  ];
+  if (NATIVE && (r.analysis === 'failed' || (!r.notes && r.analysis !== 'pending'))) acts.push(['analyse', r.analysis === 'failed' ? 'Try the summary again' : 'Summarise it']);
+  acts.push(['delete', 'Delete']);
+  $('sheet-title').textContent = r.title;
+  $('sheet-acts').innerHTML = acts.map(([k, label]) =>
+    `<button class="btn block ${k === 'delete' ? 'danger' : ''}" data-act="${k}">${escapeHtml(label)}</button>`).join('');
+  $('sheet').hidden = false;
+  $('sheet-acts').querySelectorAll('[data-act]').forEach((el) => {
+    el.onclick = () => { $('sheet').hidden = true; rowAction(el.dataset.act, r); };
+  });
+}
+
+function rowAction(what, r) {
+  if (what === 'rename') {
+    const t = prompt('New name', r.title);
+    if (t == null || !t.trim() || t.trim() === r.title) return;
+    renameRow(r.id, t.trim());
+  } else if (what === 'session') {
+    const v = prompt('Study session (leave empty to take it out of one)', r.session || '');
+    if (v == null) return;
+    setRowsSession([r.id], v.trim());
+  } else if (what === 'export') {
+    openExport({ scope: 'one', id: r.id });
+  } else if (what === 'analyse') {
+    const n = callNative('analyseAll');
+    alertBox('info', n ? 'Summarising it now. The summary appears when you open it.' : 'It is already being summarised.');
+  } else if (what === 'delete') {
+    if (!confirm(`Delete "${r.title}"? The transcript cannot be recovered.`)) return;
+    if (session && session.id === r.id) session = null;
+    void deleteSaved(r.id);
+    renderNotesHeader(); renderNotes();
+  }
+}
+
+function renameRow(id, title) {
+  const row = savedRows.find((x) => x.id === id);
+  if (row) { row.title = title; STORE.put(row).catch(() => {}); }
+  if (session && session.id === id) { session.title = title; renderNotesHeader(); }
+  // The app keeps it, and naming no longer changes it.
+  callNative('renameRecording', id, title);
+  renderSaved();
+}
+
+function setRowsSession(ids, name) {
+  for (const id of ids) {
+    const row = savedRows.find((x) => x.id === id);
+    if (row) { row.session = name; STORE.put(row).catch(() => {}); }
+  }
+  callNative('setSession', JSON.stringify(ids), name);
+  renderSaved(); renderSessionOptions();
+}
+
+/** Study sessions known anywhere, for the pickers. */
+function knownSessions() {
+  const all = new Set(savedRows.map((r) => r.session).filter(Boolean));
+  for (const x of (exportState && exportState.sessions) || []) all.add(x);
+  return [...all].sort((a, b) => a.localeCompare(b));
+}
+
+function renderSessionOptions() {
+  const list = knownSessions();
+  const dl = $('session-options');
+  if (dl) dl.innerHTML = list.map((x) => `<option value="${escapeHtml(x)}">`).join('');
+  const sel = $('ex-session');
+  if (sel) {
+    const was = sel.value;
+    sel.innerHTML = list.length ? list.map((x) => `<option value="${escapeHtml(x)}">${escapeHtml(x)}</option>`).join('')
+      : '<option value="">No sessions yet &mdash; add one from a recording&rsquo;s &hellip; menu</option>';
+    if (list.includes(was)) sel.value = was;
+  }
+}
+
 /** Lower-case and without accents, so "perche" finds "perché". */
 function foldText(s) {
   return String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
@@ -2023,8 +2354,10 @@ function recordingNow() { return Boolean(rec || speech || nativeRecording); }
 function beginNativeSession() {
   if (nativeRecording) return;
   nativeRecording = true;
-  session = {
-    id: rid(),
+  // The app has already made the recording's entry, and writes its audio to
+  // disk as it goes; this is only what the screen shows meanwhile.
+  liveSession = session = {
+    id: callNative('recordingJobId') || rid(), preview: true,
     title: $('title').value.trim() || `Recording — ${new Date().toLocaleString([], { dateStyle: 'short', timeStyle: 'short' })}`,
     startedAt: Date.now(), durationMs: 0, segments: [], notes: null, engine: 'native',
   };
@@ -2047,12 +2380,26 @@ async function endNativeSession() {
   if (silenceWatch) { clearInterval(silenceWatch); silenceWatch = null; }
   clearInterval(tickTimer); tickTimer = null;
   if (clock) elapsed = Date.now() - clock.t0 - clock.pausedTotal;
-  if (session) session.durationMs = elapsed;
+  const s = liveSession;
+  liveSession = null;
+  if (s) {
+    s.durationMs = elapsed;
+    // The real transcript is on its way; preview pieces not done yet are dropped.
+    for (const x of s.segments) if (x.status === 'pending') x.status = 'skipped';
+    const at = draining.indexOf(s);
+    if (at >= 0 && pendingCount(s) === 0) draining.splice(at, 1);
+  }
   setRecordingChrome(false);
-  renderLive(); renderNotesHeader();
-  await drain();
-  saveSession();
-  if (doneText()) show('notes');
+  // Nothing to save here: the app already has the recording, and has put it
+  // in line to be transcribed. It is in Recordings, and opens when ready.
+  refreshQueue();
+  renderLive(); renderNotesHeader(); renderSaved();
+  if (s && elapsed > 1500) {
+    alertBox('info', settings.key
+      ? '<strong>Recording saved.</strong> It is being transcribed now; it is at the top of Recordings, and you get a notification when it is ready.'
+      : '<strong>Recording saved on the phone.</strong> Add a free Groq key under Settings and it is transcribed straight away.');
+    show('notes');
+  }
 }
 
 function setRecordingChrome(on) {
@@ -2075,13 +2422,12 @@ async function startRecording() {
   const engine = activeEngine();
 
   if (engine === 'native') {
-    if (!settings.key) {
-      alertBox('warn', 'Background recording transcribes with Whisper, which needs a free Groq key. Add one under <strong>Settings</strong> — recording will start once you have.');
-      return;
-    }
+    // The app records to a file and transcribes it afterwards, so no key is
+    // needed to record: without one it waits in Recordings until there is.
     // The service confirms via __scribeState, so the UI follows the real
     // recorder rather than assuming it started.
-    window.ScribeNative.startRecording();
+    if (hasNative('startRecordingWith')) window.ScribeNative.startRecordingWith($('title').value.trim(), ($('sessionname').value || '').trim());
+    else window.ScribeNative.startRecording();
     return;
   }
 
@@ -2485,12 +2831,17 @@ $('pause').onclick = togglePause;
    Shared and picked files are queued, copied and transcribed by the app
    itself, so they carry on with the screen off or the app closed, and survive
    a crash or a reboot. This side only draws the list, opens results, and
-   copies each finished transcript into "Your recordings" the moment it is
+   copies each finished transcript into "Recordings" the moment it is
    done — not when the whole batch is. */
 
 let queueState = { jobs: [], settings: {}, local: {} };
 const knownJobs = new Set();
 let queueFirstPaint = true;
+
+/** Whether the app offers this call (older versions do not). */
+function hasNative(name) {
+  try { return NATIVE && typeof window.ScribeNative[name] === 'function'; } catch { return false; }
+}
 
 /** Calls the app if it offers the method; older shells simply do not. */
 function callNative(name, ...args) {
@@ -2557,7 +2908,15 @@ window.__scribeQueue = (snap) => {
   renderQueue();
   renderQueueSettings();
   renderOrganise();
-  syncFinishedJobs().then(syncNames);
+  syncFinishedJobs().then(syncLibraryInfo).then((ok) => { if (!ok) return syncNames(); });
+
+  if (liveSession && snap.recording && liveSession.id !== snap.recording) liveSession.id = snap.recording;
+  if (session && session.preview) renderLive();
+  exportState = snap.export || exportState;
+  renderAutoExport();
+  renderAnalysisStatus();
+  announceRecovered(snap.recovered);
+  renderSaved();
 
   // Keep an open, still-running file's text growing as parts land.
   if (session && session.fromQueue) {
@@ -2601,7 +2960,7 @@ function refreshOpenJob(j) {
 const syncing = new Set();
 
 /**
- * Copies each finished file into "Your recordings" as soon as it is done.
+ * Copies each finished file into "Recordings" as soon as it is done.
  * The app keeps its own copy too; the page's copy is the one notes and edits
  * are attached to.
  */
@@ -2623,8 +2982,16 @@ async function syncFinishedJobs() {
           segments: segs.map((x) => ({ startMs: x.startMs, text: x.text })),
           notes: null, incomplete: false, processingMs: j.processingMs || 0, engine: j.engine || 'groq',
         };
+        if (j.session) row.session = j.session;
+        if (j.recovered) row.recovered = true;
+        if (j.origin) row.origin = j.origin;
         await STORE.put(row);
         savedRows = [row, ...savedRows.filter((r) => r.id !== row.id)].sort((a, b) => b.startedAt - a.startedAt);
+        // A recording made in the app, still on screen as its preview: show the real transcript.
+        if (session && session.id === row.id && (session.preview || session.fromQueue) && session !== liveSession) {
+          session = sessionFromRow(row);
+          renderLive(); renderNotesHeader(); renderNotes();
+        }
         renderSaved();
         scheduleDocExport();
       }
@@ -2654,6 +3021,8 @@ function jobStatusLine(j) {
       if (j.naming === 'failed') bits.push('could not be named');
       return bits.join(' · ');
     }
+    case 'recording':
+      return 'Recording…';
     case 'failed':
       return j.error || 'Could not be transcribed.';
     case 'cancelled':
@@ -2678,16 +3047,21 @@ function jobProgress(j) {
 }
 
 let lastQueueHtml = '';
+let queueDetail = LS.get('queueDetail', false);
 
 function renderQueue() {
   const card = $('queue-card');
   if (!card) return;
-  // Finished files belong in Your recordings, not here. Twenty-two of them
+  // Finished files belong in Recordings, not here. Twenty-two of them
   // in this list buried everything below it.
-  const jobs = queueState.jobs.filter((j) => !(j.status === 'done' && (j.imported || savedRows.some((r) => r.id === j.id))));
+  const jobs = queueState.jobs.filter((j) => j.status !== 'recording' && !(j.status === 'done' && (j.imported || savedRows.some((r) => r.id === j.id))));
   card.hidden = !NATIVE || (jobs.length === 0 && !queueState.hiddenWaiting);
   renderQueueLine();
   if (card.hidden) return;
+  // Every file is in Recordings with its state; the queue's own list, for
+  // reordering, is one tap away.
+  $('queue').hidden = !queueDetail;
+  $('queue-toggle').textContent = queueDetail ? 'Hide' : 'Details';
 
   const count = (st) => jobs.filter((j) => j.status === st).length;
   const done = count('done'), active = count('processing'), waiting = count('waiting'), failed = count('failed');
@@ -2805,7 +3179,7 @@ function shareMarkdown(title, md) {
   downloadMarkdown(title, md);
 }
 
-function downloadMarkdown(title, md) {
+function downloadMarkdown(title, md, ext = 'md') {
   // A WebView has no downloads of its own; the app saves it instead.
   if (NATIVE && typeof window.ScribeNative.saveToDownloads === 'function') {
     const where = callNative('saveToDownloads', title, md);
@@ -2813,8 +3187,8 @@ function downloadMarkdown(title, md) {
     else alertBox('error', 'Could not save the file on this phone. Use Share instead.');
     return;
   }
-  const name = (title.replace(/[^\p{L}\p{N}\s-]/gu, '').trim().replace(/\s+/g, '-').slice(0, 60) || 'recording') + '.md';
-  const url = URL.createObjectURL(new Blob([md], { type: 'text/markdown;charset=utf-8' }));
+  const name = (title.replace(/[^\p{L}\p{N}\s-]/gu, '').trim().replace(/\s+/g, '-').slice(0, 60) || 'recording') + '.' + ext;
+  const url = URL.createObjectURL(new Blob([md], { type: (ext === 'txt' ? 'text/plain' : 'text/markdown') + ';charset=utf-8' }));
   const a = document.createElement('a'); a.href = url; a.download = name; a.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
@@ -2866,7 +3240,9 @@ function pushQueueSettings() {
     filesAtOnce: +v('q-files').value,
     uploadsAtOnce: +v('q-uploads').value,
     trimSilence: v('q-trim').checked,
-    notifyEach: v('q-each').checked,
+    notifyReady: v('q-each').checked,
+    analyse: v('q-analyse').checked,
+    livePreview: v('q-preview').checked,
     notifyBatch: v('q-batch').checked,
     keepAudio: v('q-keep').checked,
     lang: settings.lang,
@@ -2887,7 +3263,9 @@ function renderQueueSettings() {
     if (st.filesAtOnce) $('q-files').value = st.filesAtOnce;
     if (st.uploadsAtOnce) $('q-uploads').value = st.uploadsAtOnce;
     $('q-trim').checked = st.trimSilence !== false;
-    $('q-each').checked = Boolean(st.notifyEach);
+    $('q-each').checked = st.notifyReady !== false;
+    $('q-analyse').checked = st.analyse !== false;
+    $('q-preview').checked = Boolean(st.livePreview);
     $('q-batch').checked = st.notifyBatch !== false;
     $('q-keep').checked = Boolean(st.keepAudio);
     $('q-files-v').textContent = $('q-files').value;
@@ -2927,9 +3305,17 @@ function renderQueueSettings() {
 }
 
 function initQueue() {
-  for (const id of ['q-engine', 'q-trim', 'q-each', 'q-batch', 'q-keep']) {
+  for (const id of ['q-engine', 'q-trim', 'q-each', 'q-batch', 'q-keep', 'q-analyse', 'q-preview']) {
     $(id).onchange = () => { pushQueueSettings(); renderQueueSettings(); };
   }
+  $('q-analyse-all').onclick = () => {
+    const n = callNative('analyseAll');
+    if (n === undefined) return;
+    alertBox('info', n ? `<strong>${n} recording${n === 1 ? '' : 's'}</strong> will be summarised, one at a time, in the background.`
+      : 'Every recording already has a summary, or is being summarised.');
+    refreshQueue();
+  };
+  $('queue-toggle').onclick = () => { queueDetail = !queueDetail; LS.set('queueDetail', queueDetail); lastQueueHtml = ''; renderQueue(); };
   $('q-files').oninput = () => { $('q-files-v').textContent = $('q-files').value; };
   $('q-uploads').oninput = () => { $('q-uploads-v').textContent = $('q-uploads').value; };
   $('q-files').onchange = $('q-uploads').onchange = pushQueueSettings;
@@ -2964,7 +3350,7 @@ function refreshQueue() {
    Every recording in the chosen folders — and each new one as it is made —
    is transcribed and then named by subject and theme, numbered in the order
    it was recorded: "Storia 03 - La rivoluzione francese". The app does the
-   work; this side shows the settings, keeps the titles in "Your recordings"
+   work; this side shows the settings, keeps the titles in "Recordings"
    in step, and asks before renaming the files themselves. */
 
 let orgFolders = [];          // what the phone's library holds, from the app
@@ -3092,7 +3478,7 @@ window.__scribeRenamed = (done, total, restore, cancelled) => {
 };
 
 /**
- * Keeps titles and subjects in "Your recordings" in step with the app's
+ * Keeps titles and subjects in "Recordings" in step with the app's
  * naming — including renumbering when an older recording is named later.
  */
 async function syncNames() {
@@ -3116,7 +3502,7 @@ async function syncNames() {
   if (changed) { savedRows.sort((a, b) => b.startedAt - a.startedAt); renderSaved(); scheduleDocExport(); }
 }
 
-/** Subject chips above "Your recordings": tap one to see that course, in order. */
+/** Subject chips above "Recordings": tap one to see that course, in order. */
 function renderSubjectChips(all) {
   const host = $('saved-subjects');
   if (!host) return;
@@ -3142,7 +3528,7 @@ function adoptRow(row) {
 }
 
 /**
- * Makes sure the app knows every transcript in Your recordings — ones made in
+ * Makes sure the app knows every transcript in Recordings — ones made in
  * Scribe, imported by older versions, or restored from a file — so it can
  * name them and recognise their recordings when they are shared again.
  */
@@ -3314,14 +3700,19 @@ function selectedRows() {
  * restored: a hidden line carries the file name, date, length and subject,
  * and the transcript keeps a timestamp on every line.
  */
-function recordMarkdown(r) {
+function recordMarkdown(r, i, n) {
   const meta = { id: r.id, file: r.sourceName || '', startedAt: r.startedAt, durationMs: r.durationMs || 0,
-    subject: r.subject || '', number: r.number || 0, theme: r.theme || '' };
+    subject: r.subject || '', number: r.number || 0, theme: r.theme || '', session: r.session || '' };
+  if (i !== undefined) meta.n = i + 1;
+  const where = [i !== undefined ? `Recording ${i + 1} of ${n}` : '', exportDate(r.startedAt), fmt(r.durationMs || 0),
+    r.session ? `Session: ${r.session}` : '', r.sourceName || ''].filter(Boolean).join(' · ');
   const out = [`## ${r.title}`, '', `<!-- scribe ${JSON.stringify(meta).replace(/--/g, '\\u002d\\u002d')} -->`, '',
-    `*${new Date(r.startedAt).toLocaleString()} · ${fmt(r.durationMs || 0)}${r.sourceName ? ` · ${r.sourceName}` : ''}*`, ''];
+    `*${where}*`, ''];
   if (r.notes) {
-    if (r.notes.summary) out.push('### Summary', '', r.notes.summary, '');
-    for (const t of r.notes.topics || []) {
+    const nn = normaliseNotes(r.notes);
+    if (nn.summary) out.push('### Summary', '', nn.summary, '');
+    if (nn.keyPoints.length) out.push('### Key points', '', ...nn.keyPoints.map((k) => `- ${k}`), '');
+    for (const t of nn.topics) {
       out.push(`### ${t.heading}`, '', `*${fmt(t.startMs)}*`, '');
       for (const b of t.bullets || []) out.push(`- ${b}`);
       out.push('');
@@ -3331,6 +3722,44 @@ function recordMarkdown(r) {
   for (const x of r.segments || []) if (x.text) out.push(`[${fmt(x.startMs || 0)}] ${x.text}`);
   out.push('');
   return out.join('\n');
+}
+
+/** "06/12/2025 05:46": day first, as Scribe's exports have always written dates. */
+function exportDate(t) {
+  const d = new Date(t || 0);
+  const p = (x) => String(x).padStart(2, '0');
+  return `${p(d.getDate())}/${p(d.getMonth() + 1)}/${d.getFullYear()} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+/**
+ * One combined file: oldest first, a numbered list of them all, then each
+ * under its own heading with name, date and length. The same layout as the
+ * files the app writes, so either can be restored from.
+ */
+function exportDoc(rows, heading, format = 'md') {
+  const list = rows.filter((r) => (r.segments || []).length)
+    .sort((a, b) => (a.startedAt - b.startedAt) || String(a.title).localeCompare(String(b.title)));
+  const n = list.length;
+  const count = `${n} transcription${n === 1 ? '' : 's'}, oldest first. Exported ${exportDate(Date.now())}.`;
+  const line = (r, i) => `${i + 1}. ${r.title} — ${exportDate(r.startedAt)} — ${fmt(r.durationMs || 0)}${r.session ? ' — ' + r.session : ''}`;
+  if (format === 'txt') {
+    const rule = '='.repeat(60);
+    const out = [`SCRIBE — ${heading.toUpperCase()}`, count, '', 'CONTENTS', ...list.map((r, i) => '  ' + line(r, i))];
+    list.forEach((r, i) => {
+      const nn = normaliseNotes(r.notes);
+      out.push('', rule, `${i + 1} of ${n}. ${r.title}`,
+        `Recorded: ${exportDate(r.startedAt)}    Duration: ${fmt(r.durationMs || 0)}` +
+        (r.session ? `    Session: ${r.session}` : '') + (r.sourceName ? `    File: ${r.sourceName}` : ''), rule, '');
+      if (nn.summary) out.push('SUMMARY', nn.summary, '');
+      if (nn.keyPoints.length) out.push('KEY POINTS', ...nn.keyPoints.map((k) => ' - ' + k), '');
+      for (const t of nn.topics) if ((t.bullets || []).length) out.push(`${String(t.heading).toUpperCase()} (${fmt(t.startMs || 0)})`, ...t.bullets.map((b) => ' - ' + b), '');
+      out.push('TRANSCRIPT', ...(r.segments || []).filter((x) => x.text).map((x) => `[${fmt(x.startMs || 0)}] ${x.text}`));
+    });
+    return { text: out.join('\n') + '\n', count: n };
+  }
+  const out = [`# Scribe — ${heading}`, '', `_${count}_`, '', '## Contents', '', ...list.map(line)];
+  list.forEach((r, i) => out.push('', '---', '', recordMarkdown(r, i, n)));
+  return { text: out.join('\n'), count: n };
 }
 
 /** "1:36:43" or "49:01" to milliseconds. */
@@ -3399,9 +3828,10 @@ function parseScribeExport(text) {
     const metaLine = body.find((l) => /^<!-- scribe /.test(l));
     if (metaLine) { try { meta = JSON.parse(metaLine.replace(/^<!-- scribe /, '').replace(/ -->\s*$/, '')); } catch {} }
     const dateLine = body.find((l) => /^\*.+ · .+\*\s*$/.test(l)) || '';
-    const dm = /^\*(.+?) · ([\d:]+)/.exec(dateLine);
-    const durationMs = meta.durationMs || (dm ? parseClock(dm[2]) : 0);
-    const startedAt = meta.startedAt || (dm ? parseExportDate(dm[1]) : 0) || Date.now();
+    const dateM = /(\d{1,2}[/.-]\d{1,2}[/.-]\d{4}[, ]+\d{1,2}[:.]\d{2}(?:[:.]\d{2})?)/.exec(dateLine);
+    const durM = / · (\d{1,2}(?::\d{2}){1,2})(?= · |\*)/.exec(dateLine);
+    const durationMs = meta.durationMs || (durM ? parseClock(durM[1]) : 0);
+    const startedAt = meta.startedAt || (dateM ? parseExportDate(dateM[1]) : 0) || Date.now();
 
     // The transcript: timestamped lines, or the old single paragraph.
     const hdr = body.findIndex((l) => /^#{2,4} (Transcript|Full transcript)\s*$/.test(l));
@@ -3419,6 +3849,7 @@ function parseScribeExport(text) {
     let notes = null;
     const sum = body.findIndex((l) => /^#{2,4} Summary\s*$/.test(l));
     const topics = [];
+    let keyPoints = [];
     body.forEach((l, i) => {
       const h = /^#{3,4} (.+)$/.exec(l);
       if (!h || /^(Summary|Transcript|Full transcript)$/.test(h[1].trim())) return;
@@ -3427,12 +3858,13 @@ function parseScribeExport(text) {
       const chunk = stop >= 0 ? after.slice(0, stop) : after;
       const at = chunk.map((x) => /^\*([\d:]+)\*\s*$/.exec(x)).find(Boolean);
       const bullets = chunk.filter((x) => x.startsWith('- ')).map((x) => x.slice(2));
+      if (/^Key points$/i.test(h[1].trim())) { keyPoints = bullets; return; }
       if (bullets.length) topics.push({ heading: h[1].trim(), startMs: at ? parseClock(at[1]) : 0, bullets });
     });
-    if (sum >= 0 || topics.length) {
+    if (sum >= 0 || topics.length || keyPoints.length) {
       const after = sum >= 0 ? body.slice(sum + 1) : [];
       const end = after.findIndex((x) => /^#{2,4} |^---\s*$/.test(x));
-      notes = { summary: (end >= 0 ? after.slice(0, end) : after).join(' ').trim(), topics, corrections: [] };
+      notes = { summary: (end >= 0 ? after.slice(0, end) : after).join(' ').trim(), keyPoints, topics, corrections: [] };
     }
 
     // Subject and number from the title, when the export predates the hidden line.
@@ -3445,13 +3877,14 @@ function parseScribeExport(text) {
       theme: meta.theme || (named ? named[3] : ''),
       // An unnamed title is the recording's file name, minus its extension.
       sourceName: meta.file || (named ? '' : title),
+      session: meta.session || '',
       restored: true,
     });
   });
   return out;
 }
 
-/** Brings an export back into Your recordings and tells the app about it. */
+/** Brings an export back into Recordings and tells the app about it. */
 async function restoreFromExport(text) {
   const rows = parseScribeExport(text);
   if (!rows.length) {
@@ -3505,13 +3938,15 @@ function renderDocStatus() {
 
 /** Rewrites the linked file a little after the library last changed. */
 function scheduleDocExport(delay = 15000) {
-  if (!NATIVE || !linkedDoc.linked) return;
+  // The app rewrites it by itself after every change, from its own copy.
+  if (!NATIVE || !linkedDoc.linked || hasNative('exportNow')) return;
   clearTimeout(docTimer);
   docTimer = setTimeout(writeDoc, delay);
 }
 
 function writeDoc() {
   if (!linkedDoc.linked || !savedLoaded) return;
+  if (hasNative('exportNow')) { callNative('exportNow'); readLinkedDoc(); return; }
   const { md } = exportMarkdown(savedRows, true);
   callNative('writeLinkedDocument', md);
   readLinkedDoc();
@@ -3549,8 +3984,12 @@ function initSelection() {
     if (!out.count) alertBox('warn', 'None of those has a transcript yet.');
     return out.count ? out : null;
   };
-  $('sel-share').onclick = () => { const o = take(); if (o) shareMarkdown(o.title, o.md); };
-  $('sel-dl').onclick = () => { const o = take(); if (o) downloadMarkdown(o.title, o.md); };
+  // In the app, the combined file comes from the app's own copy; in a
+  // browser, from this page's.
+  const viaApp = (action) => hasNative('exportFile') && selected.size
+    ? (runExport({ scope: 'selected', format: 'md', action }), true) : false;
+  $('sel-share').onclick = () => { if (viaApp('share')) return; const o = take(); if (o) shareMarkdown(o.title, o.md); };
+  $('sel-dl').onclick = () => { if (viaApp('save')) return; const o = take(); if (o) downloadMarkdown(o.title, o.md); };
   $('sel-copy').onclick = async () => {
     const o = take();
     if (!o) return;
@@ -3562,6 +4001,312 @@ function initSelection() {
       alertBox('info', 'The clipboard is blocked here. Use Share or Save instead.');
     }
   };
+  $('sel-session').onclick = () => {
+    if (!selected.size) return;
+    const v = prompt(`Study session for the ${selected.size} selected (leave empty to take them out of one)`, '');
+    if (v == null) return;
+    setRowsSession([...selected], v.trim());
+  };
+  initExport();
+}
+
+/* ══════════════ export ══════════════
+   Everything, one study session, a range of dates, the selected recordings
+   or a single one — as one file, in order, with a header per recording. In
+   the app the file is made from the app's own copy of every transcript (the
+   one that survives the page's storage being cleared); in a browser, from
+   this page's. */
+
+let exportOpts = { scope: 'all' };
+let exportState = null;
+
+function exportFormat() {
+  const r = document.querySelector('input[name="ex-format"]:checked');
+  return r ? r.value : 'md';
+}
+
+function readExportOpts() {
+  const scope = $('ex-scope').value;
+  const o = { scope, format: exportFormat() };
+  if (scope === 'session') o.session = $('ex-session').value;
+  if (scope === 'range') {
+    o.from = $('ex-from').value ? new Date($('ex-from').value + 'T00:00:00').getTime() : 0;
+    o.to = $('ex-to').value ? new Date($('ex-to').value + 'T23:59:59.999').getTime() : Date.now();
+  }
+  if (scope === 'one') o.id = $('ex-one').value;
+  return o;
+}
+
+/** The library rows an export covers, as this page has them. */
+function rowsFor(o) {
+  const done = savedRows.filter((r) => (r.segments || []).length);
+  switch (o.scope) {
+    case 'session': return done.filter((r) => (r.session || '') === (o.session || '') && o.session);
+    case 'range': return done.filter((r) => r.startedAt >= (o.from || 0) && r.startedAt <= (o.to || Date.now()));
+    case 'selected': return done.filter((r) => selected.has(r.id));
+    case 'one': return done.filter((r) => r.id === o.id);
+    case 'ids': return done.filter((r) => (o.ids || []).includes(r.id));
+    default: return done;
+  }
+}
+
+function headingFor(o, rows) {
+  const day = (t) => new Date(t).toLocaleDateString([], { day: '2-digit', month: '2-digit', year: 'numeric' }).replace(/\//g, '-');
+  switch (o.scope) {
+    case 'session': return `Session ${o.session}`;
+    case 'range': return `${day(o.from || 0)} to ${day(o.to || Date.now())}`;
+    case 'one': return rows[0] ? rows[0].title : 'One recording';
+    case 'selected': case 'ids': return rows.length === 1 ? rows[0].title : `${rows.length} selected recordings`;
+    default: return 'All transcriptions';
+  }
+}
+
+function renderExportCount() {
+  const o = readExportOpts();
+  $('ex-session-f').hidden = o.scope !== 'session';
+  $('ex-range-f').hidden = o.scope !== 'range';
+  $('ex-one-f').hidden = o.scope !== 'one';
+  const rows = rowsFor(o);
+  const n = rows.length;
+  $('ex-count').textContent = o.scope === 'selected' && !selected.size
+    ? 'Nothing selected: tap Select above the list and pick recordings first.'
+    : n ? `${n} transcription${n === 1 ? '' : 's'} in one file, oldest first${rows.some((r) => r.notes) ? ', with their summaries' : ''}.`
+    : 'No finished transcriptions match.';
+  $('ex-copy').disabled = o.format === 'docx';
+  for (const id of ['ex-share', 'ex-save']) $(id).disabled = !n;
+  if (!n) $('ex-copy').disabled = true;
+}
+
+function openExport(preset = {}) {
+  renderSessionOptions();
+  $('ex-one').innerHTML = savedRows.filter((r) => (r.segments || []).length)
+    .map((r) => `<option value="${escapeHtml(r.id)}">${escapeHtml(r.title)}</option>`).join('');
+  if (preset.scope) $('ex-scope').value = preset.scope;
+  else if (selecting && selected.size) $('ex-scope').value = 'selected';
+  if (preset.id) $('ex-one').value = preset.id;
+  if (!$('ex-from').value) {
+    const first = savedRows.length ? Math.min(...savedRows.map((r) => r.startedAt || Date.now())) : Date.now();
+    const iso = (t) => { const d = new Date(t); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+    $('ex-from').value = iso(first); $('ex-to').value = iso(Date.now());
+  }
+  $('export-card').hidden = false;
+  renderExportCount();
+  show('notes');
+  $('export-card').scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+
+/** Makes the file and hands it over: share sheet, saved file, or clipboard. */
+async function runExport(o) {
+  if (hasNative('exportFile')) {
+    adoptUnknownRows();
+    const native = { format: o.format, action: o.action };
+    if (o.scope === 'session') Object.assign(native, { scope: 'session', session: o.session });
+    else if (o.scope === 'range') Object.assign(native, { scope: 'range', from: o.from, to: o.to });
+    else if (o.scope === 'one') Object.assign(native, { scope: 'ids', ids: [o.id] });
+    else if (o.scope === 'selected') Object.assign(native, { scope: 'ids', ids: [...selected] });
+    else if (o.scope === 'ids') Object.assign(native, { scope: 'ids', ids: o.ids || [] });
+    else native.scope = 'all';
+    let res = {};
+    try { res = JSON.parse(callNative('exportFile', JSON.stringify(native)) || '{}'); } catch { res = {}; }
+    if (!res.ok) { alertBox('error', escapeHtml(res.error || 'Could not make the file.')); return res; }
+    const what = `${res.count} transcription${res.count === 1 ? '' : 's'}`;
+    if (o.action === 'save') alertBox('info', `Saved ${what} as <span class="mono">${escapeHtml(res.where || res.name)}</span>.`);
+    if (o.action === 'text') {
+      try { await navigator.clipboard.writeText(res.text || ''); alertBox('info', `Copied ${what}.`); }
+      catch { alertBox('info', 'The clipboard is blocked here. Use Share or Save instead.'); }
+    }
+    return res;
+  }
+  const rows = rowsFor(o);
+  const heading = headingFor(o, rows);
+  const { text, count } = exportDoc(rows, heading, o.format === 'txt' ? 'txt' : 'md');
+  if (!count) { alertBox('warn', 'No finished transcriptions match.'); return { ok: false }; }
+  const title = `Scribe - ${heading}`;
+  if (o.action === 'share') shareMarkdown(title, text);
+  else if (o.action === 'save') downloadMarkdown(title, text, o.format === 'txt' ? 'txt' : 'md');
+  else {
+    try { await navigator.clipboard.writeText(text); alertBox('info', `Copied ${count} transcription${count === 1 ? '' : 's'}.`); }
+    catch { alertBox('info', 'The clipboard is blocked here. Use Share or Save instead.'); }
+  }
+  return { ok: true, count };
+}
+
+function initExport() {
+  $('export-open').onclick = () => ($('export-card').hidden ? openExport() : ($('export-card').hidden = true));
+  $('ex-close').onclick = () => { $('export-card').hidden = true; };
+  for (const id of ['ex-scope', 'ex-session', 'ex-from', 'ex-to', 'ex-one']) $(id).onchange = renderExportCount;
+  document.querySelectorAll('input[name="ex-format"]').forEach((el) => { el.onchange = renderExportCount; });
+  // Word files are made by the app; a browser offers Markdown and text.
+  $('ex-docx-l').hidden = !hasNative('exportFile');
+  const go = (action) => runExport({ ...readExportOpts(), action });
+  $('ex-share').onclick = () => go('share');
+  $('ex-save').onclick = () => go('save');
+  $('ex-copy').onclick = () => go('text');
+  $('sheet-close').onclick = () => { $('sheet').hidden = true; };
+  $('sheet').onclick = (e) => { if (e.target === $('sheet')) $('sheet').hidden = true; };
+}
+
+/* ── automatic export (app only) ── */
+
+let axFilled = false;
+
+function renderAutoExport() {
+  const card = $('autoexport-card');
+  if (!card || !hasNative('exportStatus')) return;
+  card.hidden = false;
+  const st = exportState || {};
+  if (!axFilled && exportState) {
+    axFilled = true;
+    const f = st.formats || ['md', 'txt'];
+    $('ax-md').checked = f.includes('md');
+    $('ax-txt').checked = f.includes('txt');
+    $('ax-docx').checked = f.includes('docx');
+    $('ax-sessions').checked = st.perSession !== false;
+  }
+  $('ax-on').checked = Boolean(st.auto && st.hasFolder);
+  $('ax-folder').textContent = st.hasFolder ? 'Change folder' : 'Choose folder';
+  $('ax-folder-v').textContent = st.hasFolder ? st.folder : 'No folder chosen';
+  const el = $('ax-status');
+  if (st.error) { el.textContent = st.error; el.classList.add('why'); return; }
+  el.classList.remove('why');
+  el.textContent = !st.auto || !st.hasFolder
+    ? 'Off. Turn it on and choose a folder; the files are written straight away and kept up to date from then on.'
+    : st.lastAt
+    ? `Up to date: ${st.lastCount} transcription${st.lastCount === 1 ? '' : 's'}, written ${new Date(st.lastAt).toLocaleString()}` +
+      (st.lastFiles ? ` — ${st.lastFiles}.` : '.')
+    : 'Waiting to write the first files…';
+  renderSessionOptions();
+}
+
+function readExportState() {
+  try { exportState = JSON.parse(callNative('exportStatus') || 'null'); } catch { exportState = null; }
+  renderAutoExport();
+}
+
+function pushExportSettings(extra = {}) {
+  const formats = ['md', 'txt', 'docx'].filter((f) => $('ax-' + f).checked);
+  callNative('setExportSettings', JSON.stringify({ formats: formats.length ? formats : ['md'], perSession: $('ax-sessions').checked, ...extra }));
+  readExportState();
+}
+
+window.__scribeExportFolder = (name) => {
+  readExportState();
+  if (name) alertBox('info', `Scribe will keep the export in <strong>${escapeHtml(name)}</strong> up to date after every transcription.`);
+};
+
+function initAutoExport() {
+  if (!hasNative('exportStatus')) return;
+  $('ax-folder').onclick = () => callNative('chooseExportFolder');
+  $('ax-on').onchange = () => {
+    if ($('ax-on').checked && !(exportState && exportState.hasFolder)) { $('ax-on').checked = false; callNative('chooseExportFolder'); return; }
+    pushExportSettings({ auto: $('ax-on').checked });
+  };
+  for (const id of ['ax-md', 'ax-txt', 'ax-docx', 'ax-sessions']) $(id).onchange = () => pushExportSettings();
+  $('ax-now').onclick = () => {
+    const n = callNative('exportNow');
+    readExportState();
+    alertBox('info', `Exported ${n} transcription${n === 1 ? '' : 's'}.`);
+  };
+  $('ax-share').onclick = () => {
+    let res = {};
+    try { res = JSON.parse(callNative('shareLatestExport') || '{}'); } catch {}
+    if (!res.ok) alertBox('error', escapeHtml(res.error || 'Nothing to share yet.'));
+  };
+  readExportState();
+}
+
+/* ── analysis (app only) ── */
+
+function renderAnalysisStatus() {
+  const el = $('q-analyse-v');
+  if (!el) return;
+  const a = queueState.analysis;
+  if (!a) { el.textContent = ''; return; }
+  el.textContent = a.blocked && a.on ? a.blocked
+    : [a.pending && `${a.pending} waiting`, a.failed && `${a.failed} could not be summarised`].filter(Boolean).join(' · ');
+}
+
+/* ── recordings recovered after the app was closed while recording ── */
+
+function announceRecovered(list) {
+  if (!Array.isArray(list) || !list.length) return;
+  const seen = new Set(LS.get('recoveredSeen', []));
+  const fresh = list.filter((r) => r && r.id && !seen.has(r.id));
+  if (!fresh.length) return;
+  for (const r of fresh) seen.add(r.id);
+  LS.set('recoveredSeen', [...seen].slice(-200));
+  alertBox('info',
+    `<strong>${fresh.length === 1 ? 'A recording was recovered' : `${fresh.length} recordings were recovered`}.</strong> ` +
+    'Scribe was closed while recording; everything recorded up to then was kept and is being transcribed: ' +
+    fresh.map((r) => `<em>${escapeHtml(r.title)}</em> (${fmt(r.durationMs || 0)}${r.kind === 'pieces'
+      ? `, put back together from ${r.pieces} pieces an older version left behind` : ''})`).join(', ') + '.');
+}
+
+/* ── the app's copy of the library, which this page's list follows ── */
+
+let lastLibraryVersion = -1;
+
+/**
+ * Brings the list in step with the app's own copy of every finished
+ * transcription: names, sessions and summaries made there — and any
+ * transcription this page's storage lost, which before stayed lost. @return
+ * false when the app is too old to say, so the older name sync runs instead.
+ */
+async function syncLibraryInfo() {
+  if (!hasNative('libraryInfo')) return false;
+  if (!savedLoaded) return true;
+  const v = orgState().namesVersion;
+  if (v === lastLibraryVersion && v !== undefined) return true;
+  lastLibraryVersion = v;
+  let info = [];
+  try { info = JSON.parse(callNative('libraryInfo') || '[]'); } catch { return true; }
+  let changed = 0, rebuilt = 0;
+  for (const n of info) {
+    if (syncing.has(n.id)) continue;
+    let row = savedRows.find((r) => r.id === n.id);
+    let fresh = false;
+    if (!row) {
+      fresh = true;
+      const segs = jobSegments(n.id);
+      if (!segs.length) continue;
+      row = { id: n.id, title: n.title, startedAt: n.recordedAt, sourceName: n.file || '',
+        durationMs: n.durationMs || segs[segs.length - 1].endMs || 0,
+        segments: segs.map((x) => ({ startMs: x.startMs, text: x.text })),
+        notes: null, incomplete: false, engine: 'groq', subject: n.subject || '', number: n.number || 0, theme: n.theme || '' };
+      savedRows.push(row);
+      rebuilt++;
+    }
+    const upd = {};
+    if (n.title && row.title !== n.title && (n.userTitle || n.naming === 'done')) upd.title = n.title;
+    for (const k of ['subject', 'theme', 'session', 'analysis', 'analysisError', 'origin']) {
+      if ((n[k] || '') !== (row[k] || '')) upd[k] = n[k] || '';
+    }
+    if ((n.number || 0) !== (row.number || 0)) upd.number = n.number || 0;
+    if (Boolean(n.recovered) !== Boolean(row.recovered)) upd.recovered = Boolean(n.recovered);
+    if (n.naming === 'done' && n.recordedAt && row.startedAt !== n.recordedAt) upd.startedAt = n.recordedAt;
+    if (n.notesAt && n.notesAt > (row.notesAt || 0)) {
+      try {
+        const notes = JSON.parse(callNative('jobNotes', n.id) || 'null');
+        if (notes) upd.notes = normaliseNotes(notes);
+      } catch {}
+      upd.notesAt = n.notesAt;
+    }
+    if (!Object.keys(upd).length && !fresh) continue;
+    Object.assign(row, upd);
+    changed++;
+    STORE.put(row).catch(() => {});
+    if (session && session.id === row.id && !session.preview) {
+      session.title = row.title;
+      if (upd.notes) session.notes = row.notes;
+      renderNotesHeader(); renderNotes();
+    }
+  }
+  if (changed || rebuilt) { savedRows.sort((a, b) => b.startedAt - a.startedAt); renderSaved(); renderSessionOptions(); }
+  if (rebuilt) {
+    alertBox('info', `<strong>${rebuilt} transcription${rebuilt === 1 ? ' was' : 's were'} back in Recordings</strong> — ` +
+      'this screen had lost them, and the app still had its own copy.');
+  }
+  return true;
 }
 
 function initClaude() {
@@ -3900,11 +4645,24 @@ function readDiagnostics() {
   if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) {
     alertBox('error', 'This browser cannot record audio. Try Chrome, Edge or Safari.', false);
   }
+  // Before, start-up was one chain: one part failing stopped the list from
+  // loading and left Select and Export unwired, with nothing said. Now the
+  // list loads first, and each part starts on its own and says if it fails.
+  const bootErrors = [];
+  const safely = (name, fn) => {
+    try {
+      const r = fn();
+      if (r && typeof r.catch === 'function') r.catch((err) => bootErrors.push(`${name}: ${err && err.message || err}`));
+    } catch (err) { bootErrors.push(`${name}: ${err && err.message || err}`); }
+  };
+  const library = migrateFromLocalStorage().catch(() => {}).then(refreshSaved);
+  // Ask the browser not to clear this page's storage when space runs low.
+  safely('storage', () => navigator.storage && navigator.storage.persist && navigator.storage.persist().catch(() => {}));
   const e = activeEngine();
   if (e === 'native' && !settings.key) {
     noKeyBanner = alertBox('warn',
-      'Add a free Groq key under <strong>Settings</strong> to transcribe. Background recording uses Whisper — ' +
-      'the browser recogniser cannot run with the screen off.');
+      'Add a free Groq key under <strong>Settings</strong> to transcribe. Recordings are saved on the phone either way, ' +
+      'and transcribed as soon as there is a key.');
   } else if (e === 'webspeech') {
     noKeyBanner = alertBox('info',
       'Ready to record using your browser\u2019s own speech recognition \u2014 no account needed. ' +
@@ -3917,12 +4675,13 @@ function readDiagnostics() {
   if (NATIVE) {
     $('share').hidden = false;
     $('queue-settings').hidden = false;
-    initOrganise();
-    initClaude();
+    safely('organise', initOrganise);
+    safely('claude', initClaude);
     $('key-hint').innerHTML =
       'A free key from <strong>console.groq.com</strong> transcribes with <span class="mono">whisper-large-v3-turbo</span> ' +
       'and unlocks the AI notes pass. Kept encrypted in the Android Keystore on this phone, never in plain text.';
-    initQueue();
+    safely('queue', initQueue);
+    safely('export', initAutoExport);
     $('diag-card').hidden = false;
     $('diag-refresh').onclick = readDiagnostics;
     $('diag-copy').onclick = async () => {
@@ -3942,21 +4701,28 @@ function readDiagnostics() {
       'use the system picker, or open a file in your Recorder or Files app and tap ' +
       '<strong>Share \u203a Scribe</strong>.';
   }
-  initSelection();
-  renderEngineHint();
-  renderLive(); renderNotes(); renderBacklog();
-  // Recordings live in IndexedDB now; bring across anything an older build
-  // left in localStorage before listing them. Then pick up any file the queue
-  // finished while the app was closed.
-  migrateFromLocalStorage().then(refreshSaved).then(async () => {
+  safely('selection', initSelection);
+  safely('engine', renderEngineHint);
+  safely('render', () => { renderLive(); renderNotes(); renderBacklog(); });
+  // Recordings live in IndexedDB now; anything an older build left in
+  // localStorage was brought across above, before listing them. Then pick up
+  // any file the queue finished while the app was closed.
+  library.then(async () => {
+    renderSessionOptions();
     if (!NATIVE) return;
     await syncFinishedJobs();
     // Recordings made in Scribe, or imported by older versions, have never
     // been through the app's naming; hand them over (it skips ones it knows).
-    adoptUnknownRows();
-    await syncNames();
+    safely('adopt', adoptUnknownRows);
+    // The app's copy of the library: anything the list lost comes back.
+    if (!(await syncLibraryInfo())) await syncNames();
     // Already organising: show the folders straight away (the permission is there).
     if (orgState().auto) callNative('libraryFolders');
+  }).catch((err) => bootErrors.push(`library: ${err && err.message || err}`)).finally(() => {
+    if (bootErrors.length) {
+      alertBox('error', '<strong>Part of the app did not start.</strong> Everything else works. ' +
+        'Please send this, or Settings › Diagnostics: <span class="mono">' + escapeHtml(bootErrors.join('; ')) + '</span>');
+    }
   });
   // Move the key out of plain text, and read it back from encrypted storage.
   KEY.load().then((k) => {

@@ -130,10 +130,87 @@ console.log('3. round trip:', JSON.stringify(f).slice(0, 160))
 assert(round.back.length === 3 && f.file === '12-11-2026 09.27.m4a' && f.number === 7 && f.starts.length >= 3 && f.starts.every((t, i, arr) => i === 0 || t >= arr[i - 1]), 'round trip lost details')
 assert(/\[\d+:\d\d\] /.test(round.md) && /<!-- scribe /.test(round.md), 'export lacks timestamps or details')
 
-// 4. Optionally, a real export
+// 4. The file the app writes itself (Export, automatic export, the Drive
+// file) reads back: order, sessions, summaries and key points. This is the
+// app's Exporter.markdown output, as produced by tests/queue-sim.
+const appExport = `# Scribe — All transcriptions
+
+_3 transcriptions, oldest first. Exported 12/12/2025 00:40._
+
+## Contents
+
+1. Filosofia 01 Kant — 06/12/2025 05:46 — 40:00 — Filosofia -- sessione 1
+2. Storia 01 La rivoluzione — 07/12/2025 05:46 — 1:35
+3. Storia 02 Napoleone & l'Europa — 08/12/2025 05:46 — 1:02:05
+
+---
+
+## Filosofia 01 Kant
+
+<!-- scribe {"id":"id-a","file":"Scribe 10-12-2025 09.00.aac","startedAt":1765000000000,"durationMs":2400000,"subject":"Filosofia","number":1,"theme":"Kant","session":"Filosofia \\u002d\\u002d sessione 1","n":1} -->
+
+*Recording 1 of 3 · 06/12/2025 05:46 · 40:00 · Session: Filosofia -- sessione 1 · Scribe 10-12-2025 09.00.aac*
+
+### Summary
+
+Introduzione a Kant.
+
+### Key points
+
+- Giudizi analitici
+- Sintetici a priori
+
+### Critica
+
+*0:00*
+
+- La ragione pura
+
+### Transcript
+
+[0:00] Oggi parliamo di Kant.
+[1:05] La critica della ragione pura.
+
+---
+
+## Storia 01 La rivoluzione
+
+<!-- scribe {"id":"id-b","file":"11-12-2025 11.00.m4a","startedAt":1765086400000,"durationMs":95000,"subject":"Storia","number":1,"theme":"La rivoluzione","session":"","n":2} -->
+
+*Recording 2 of 3 · 07/12/2025 05:46 · 1:35 · 11-12-2025 11.00.m4a*
+
+### Transcript
+
+[0:00] La presa della Bastiglia.
+
+---
+
+## Storia 02 Napoleone & l'Europa
+
+<!-- scribe {"id":"id-c","file":"12-12-2025 10.00.m4a","startedAt":1765172800000,"durationMs":3725000,"subject":"Storia","number":2,"theme":"Napoleone","session":"","n":3} -->
+
+*Recording 3 of 3 · 08/12/2025 05:46 · 1:02:05 · 12-12-2025 10.00.m4a*
+
+### Transcript
+
+[0:00] Napoleone nasce in Corsica.
+[1:05] Le campagne d'Italia.
+`
+const fromApp = await page.evaluate((t) => parseScribeExport(t).map((r) => ({ id: r.id, title: r.title, session: r.session, subject: r.subject,
+  number: r.number, file: r.sourceName, dur: r.durationMs, at: r.startedAt, n: r.segments.length, notes: r.notes })), appExport)
+console.log('4. the app\'s own export:', fromApp.map((r) => `${r.title} [${r.session || '-'}] ${r.n} lines`).join(' | '))
+assert(fromApp.map((r) => r.id).join() === 'id-a,id-b,id-c', 'app export: not every recording read back, in order')
+const kant = fromApp[0]
+assert(kant.session === 'Filosofia -- sessione 1' && kant.subject === 'Filosofia' && kant.number === 1 && kant.file === 'Scribe 10-12-2025 09.00.aac', 'app export: details lost')
+assert(kant.dur === 2400000 && kant.at === 1765000000000 && kant.n === 2, 'app export: length, date or transcript lost')
+assert(kant.notes && kant.notes.summary === 'Introduzione a Kant.' && kant.notes.keyPoints.join('|') === 'Giudizi analitici|Sintetici a priori' &&
+  kant.notes.topics.length === 1 && kant.notes.topics[0].heading === 'Critica', 'app export: summary, key points or sections lost')
+assert(fromApp[2].title === "Storia 02 Napoleone & l'Europa" && fromApp[2].dur === 3725000, 'app export: third recording wrong')
+
+// 5. Optionally, a real export
 if (process.env.EXPORT_FILE) {
   const n = await page.evaluate((t) => parseScribeExport(t).map((r) => ({ t: r.title, n: r.segments.length, d: r.durationMs, at: r.startedAt, f: r.sourceName })), readFileSync(process.env.EXPORT_FILE, 'utf8'))
-  console.log(`4. real export: ${n.length} recordings; ${n.filter((r) => r.n > 0 && r.d > 0).length} with text and length; e.g.`, JSON.stringify(n.slice(0, 2)))
+  console.log(`5. real export: ${n.length} recordings; ${n.filter((r) => r.n > 0 && r.d > 0).length} with text and length; e.g.`, JSON.stringify(n.slice(0, 2)))
   const titles = readFileSync(process.env.EXPORT_FILE, 'utf8').split('\n').filter((l) => /^## /.test(l) && !/^## Contents/.test(l)).length
   assert(n.length === titles, `real export: read ${n.length} of ${titles}`)
 }

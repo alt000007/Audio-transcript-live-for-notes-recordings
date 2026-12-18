@@ -11,6 +11,9 @@ node tests/browser/organise-test.mjs   # folders, naming, renumbering, subjects,
 node tests/browser/share-test.mjs      # multi-select by subject, combined file, Google Drive file
 node tests/browser/queue-test.mjs      # queue list stays short and still, naming hand-over, folder check
 node tests/browser/restore-test.mjs    # restoring an export (old and new layout); EXPORT_FILE=… to try a real one
+node tests/browser/recordings-test.mjs # record → list → transcribed → opens; recovered notice; failed + Retry;
+                                       # Export (all/session/range/selected/one, md/txt/docx); automatic export;
+                                       # a lost list rebuilt from the app; rename and sessions; start-up survives a broken part
 ```
 
 Set `CHROMIUM=/path/to/chrome` if Playwright's own browser is not installed.
