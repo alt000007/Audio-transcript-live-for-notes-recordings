@@ -566,6 +566,8 @@
         <button class="btn sm" id="q-analyse-all">Summarise older recordings too</button>
         <span class="tiny faint" id="q-analyse-v"></span>
       </div>
+      <label class="check"><input type="checkbox" id="q-phonecopy" checked> Save every recording as an audio file in <span class="mono">Recordings/Scribe</span></label>
+      <div class="hint" style="margin-top:-6px" id="q-phonecopy-v">An ordinary .m4a file, saved when you stop: it plays in any app, shows in Files, and stays even if Scribe is uninstalled. Renamed with the recording, and moved into its subject&rsquo;s folder once it is named. About 14 MB per hour.</div>
       <label class="check"><input type="checkbox" id="q-preview"> Show the transcript live while recording</label>
       <div class="hint" style="margin-top:-6px">Off: the recording is saved on the phone as it records and transcribed in one go when you stop. On: you can also read along while recording, which sends the audio to Groq twice.</div>
       <label class="check"><input type="checkbox" id="q-each" checked> Notify me when each recording is ready</label>
@@ -2279,7 +2281,8 @@ function rowAction(what, r) {
     const n = callNative('analyseAll');
     alertBox('info', n ? 'Summarising it now. The summary appears when you open it.' : 'It is already being summarised.');
   } else if (what === 'delete') {
-    if (!confirm(`Delete "${r.title}"? The transcript cannot be recovered.`)) return;
+    const note = r.origin === 'recording' ? ' Its audio file in Recordings/Scribe stays.' : '';
+    if (!confirm(`Delete "${r.title}"? The transcript cannot be recovered.${note}`)) return;
     if (session && session.id === r.id) session = null;
     void deleteSaved(r.id);
     renderNotesHeader(); renderNotes();
@@ -2395,9 +2398,11 @@ async function endNativeSession() {
   refreshQueue();
   renderLive(); renderNotesHeader(); renderSaved();
   if (s && elapsed > 1500) {
-    alertBox('info', settings.key
+    const copy = (queueState.settings || {}).phoneCopy !== false && (queueState.phoneCopy || {}).supported !== false
+      ? ' The audio is also saved as a file in <span class="mono">Recordings/Scribe</span>.' : '';
+    alertBox('info', (settings.key
       ? '<strong>Recording saved.</strong> It is being transcribed now; it is at the top of Recordings, and you get a notification when it is ready.'
-      : '<strong>Recording saved on the phone.</strong> Add a free Groq key under Settings and it is transcribed straight away.');
+      : '<strong>Recording saved on the phone.</strong> Add a free Groq key under Settings and it is transcribed straight away.') + copy);
     show('notes');
   }
 }
@@ -3243,6 +3248,7 @@ function pushQueueSettings() {
     notifyReady: v('q-each').checked,
     analyse: v('q-analyse').checked,
     livePreview: v('q-preview').checked,
+    phoneCopy: v('q-phonecopy').checked,
     notifyBatch: v('q-batch').checked,
     keepAudio: v('q-keep').checked,
     lang: settings.lang,
@@ -3266,6 +3272,7 @@ function renderQueueSettings() {
     $('q-each').checked = st.notifyReady !== false;
     $('q-analyse').checked = st.analyse !== false;
     $('q-preview').checked = Boolean(st.livePreview);
+    $('q-phonecopy').checked = st.phoneCopy !== false;
     $('q-batch').checked = st.notifyBatch !== false;
     $('q-keep').checked = Boolean(st.keepAudio);
     $('q-files-v').textContent = $('q-files').value;
@@ -3300,12 +3307,22 @@ function renderQueueSettings() {
     dl.disabled = false; del.hidden = true;
   }
 
+  const pc = queueState.phoneCopy;
+  if (pc) {
+    const base = 'An ordinary .m4a file, saved when you stop: it plays in any app, shows in Files, and stays even if Scribe is uninstalled. ' +
+      'Renamed with the recording, and moved into its subject\u2019s folder once it is named. About 14 MB per hour.';
+    $('q-phonecopy-v').textContent = pc.supported === false ? 'Needs Android 10 or newer.'
+      : pc.failed ? `${pc.failed} recording${pc.failed === 1 ? '' : 's'} could not be saved there yet. Scribe keeps the audio and tries again the next time it starts.`
+      : pc.saved ? `${base} ${pc.saved} saved so far.` : base;
+    $('q-phonecopy-v').classList.toggle('why', Boolean(pc.failed));
+  }
+
   const bat = callNative('isBatteryUnrestricted');
   $('q-battery-v').textContent = bat === true ? 'Allowed' : bat === false ? 'Restricted' : '';
 }
 
 function initQueue() {
-  for (const id of ['q-engine', 'q-trim', 'q-each', 'q-batch', 'q-keep', 'q-analyse', 'q-preview']) {
+  for (const id of ['q-engine', 'q-trim', 'q-each', 'q-batch', 'q-keep', 'q-analyse', 'q-preview', 'q-phonecopy']) {
     $(id).onchange = () => { pushQueueSettings(); renderQueueSettings(); };
   }
   $('q-analyse-all').onclick = () => {

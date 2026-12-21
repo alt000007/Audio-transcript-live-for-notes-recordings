@@ -164,6 +164,13 @@ class Job(val id: String, val createdAt: Long) {
      * its files where no other app may touch them).
      */
     var copyUri = ""
+    /** The extension of that copy, when it is not the recording's own (a recording's copy is .m4a). */
+    var copyExt = ""
+    /**
+     * A recording made in Scribe whose copy in Recordings/Scribe is not made
+     * yet: its audio is kept until it is, whatever else happens.
+     */
+    var copyPending = false
 
     /** Where it came from: "recording" (made in Scribe), "share", "library", "restored" or "page". */
     var origin = ""
@@ -212,7 +219,7 @@ class Job(val id: String, val createdAt: Long) {
         .put("mediaUri", mediaUri).put("recordedAt", recordedAt)
         .put("naming", naming).put("subject", subject).put("theme", theme).put("number", number)
         .put("title", title).put("originalName", originalName).put("appliedName", appliedName)
-        .put("renamePending", renamePending).put("copyUri", copyUri)
+        .put("renamePending", renamePending).put("copyUri", copyUri).put("copyExt", copyExt).put("copyPending", copyPending)
         .put("origin", origin).put("recovered", recovered).put("userTitle", userTitle).put("session", session)
         .put("analysis", analysis).put("analysisError", analysisError).put("notesAt", notesAt)
         .put("autoRetries", autoRetries).put("retryAt", retryAt)
@@ -268,6 +275,8 @@ class Job(val id: String, val createdAt: Long) {
             appliedName = o.optString("appliedName")
             renamePending = o.optBoolean("renamePending")
             copyUri = o.optString("copyUri")
+            copyExt = o.optString("copyExt")
+            copyPending = o.optBoolean("copyPending")
             origin = o.optString("origin")
             recovered = o.optBoolean("recovered")
             userTitle = o.optString("userTitle")
@@ -497,7 +506,8 @@ class JobStore(val root: File) {
     fun dropAudio(job: Job) = dropAudioLocked(job)
 
     private fun dropAudioLocked(job: Job) {
-        source(job).delete()
+        // Not before its copy on the phone exists: that copy is made from it.
+        if (!job.copyPending) source(job).delete()
         job.chunks.forEach { c -> chunkAudio(job, c).takeIf { it.name != source(job).name }?.delete() }
     }
 

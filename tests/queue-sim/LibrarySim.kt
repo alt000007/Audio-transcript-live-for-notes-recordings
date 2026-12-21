@@ -291,3 +291,26 @@ fun testExporter() {
         Exporter.fileName("Session Filo/sofia: 1", "txt").let { !it.contains('/') && !it.contains(':') }, "safe file names")
     check(Exporter.markdown(emptyList(), "All transcriptions", 0, utc).contains("_0 transcriptions"), "an empty export says so")
 }
+
+fun testPhoneCopyKeepsAudio() {
+    println("\n[22] a recording's audio is kept until its copy in Recordings/Scribe exists")
+    val dir = tmpDir("copy")
+    var store = newStore(dir)
+    val a = addJob(store, "Scribe 21-12-2026 10.05.aac", 60)
+    synchronized(store) { a.origin = "recording"; a.copyPending = true; store.save(a) }
+    val runner = JobRunner(store, FakePreparer(300, 1), mapOf("groq" to FakeEngine("groq", 3, 1, 0.001)), { QueueSettings(engine = "groq", keepAudio = false) })
+    val w = Watch(store); runner.listener = w
+    runner.start()
+    check(waitIdle(w, 10_000) && store.get(a.id)!!.status == Status.DONE, "transcribed while its copy is still owed")
+    check(store.source(store.get(a.id)!!).exists(), "its audio was not deleted: the copy is made from it")
+    check(store.get(a.id)!!.chunks.none { store.chunkAudio(a, it).exists() }, "the parts made for transcription are cleaned up as usual")
+
+    store = newStore(dir)
+    val back = store.get(a.id)!!
+    check(back.copyPending, "a copy still owed is remembered after a restart, to be made then")
+    synchronized(store) { back.copyPending = false; back.copyUri = "content://media/external/audio/media/7"; back.copyExt = "m4a"; store.save(back) }
+    store.dropAudio(back)
+    check(!store.source(back).exists(), "once the copy exists, the app's own audio can go")
+    val again = newStore(dir).get(a.id)!!
+    check(again.copyUri.endsWith("/7") && again.copyExt == "m4a" && !again.copyPending, "where the copy is, and its type, are kept")
+}

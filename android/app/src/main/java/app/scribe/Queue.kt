@@ -119,6 +119,8 @@ object Queue {
             }
             Diag.log("naming", "${job.name} -> ${job.title}")
             renameWithoutAsking()
+            // A recording made in Scribe: its copy in Recordings/Scribe takes the new name.
+            if (!organise.copies && job.copyUri.isNotEmpty()) syncCopies()
             if (organise.copies) {
                 syncCopies()
                 // Library recordings get no copy (they can be renamed where
@@ -153,17 +155,25 @@ object Queue {
      * copy where there is none yet, a rename or move where its number or
      * subject changed. The copies are Scribe's own files, so this needs no
      * permission and asks nothing.
+     *
+     * Recordings made in Scribe already have their copy in Recordings/Scribe
+     * from the moment they stop; that same file is renamed with the
+     * recording, and moved into its subject's folder once it is named.
      */
     @Synchronized
     fun syncCopies() {
-        if (!organise.copies || Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
         val jobs = synchronized(store) {
-            store.all().filter { it.naming == "done" && it.title.isNotEmpty() && it.mediaUri.isEmpty() }
+            store.all().filter {
+                it.title.isNotEmpty() && it.mediaUri.isEmpty() &&
+                    (it.naming == "done" || it.userTitle.isNotEmpty()) &&
+                    (organise.copies || it.copyUri.isNotEmpty())
+            }
         }
         val cr = app.contentResolver
         for (job in jobs) {
-            val name = fileNameFor(job)
-            val folder = copyFolder(job.subject)
+            val name = copyNameFor(job)
+            val folder = if (job.subject.isEmpty()) copyRoot() else copyFolder(job.subject)
             if (job.copyUri.isNotEmpty()) {
                 val uri = Uri.parse(job.copyUri)
                 val current = RecorderLibrary.currentName(app, uri)
@@ -215,6 +225,12 @@ object Queue {
         }
         pageListener?.invoke()
     }
+
+    private fun copyRoot() = (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) "Recordings" else "Music") + "/Scribe/"
+
+    /** The copy's name: the title, with the copy's own extension (a recording's copy is .m4a). */
+    fun copyNameFor(job: Job): String =
+        if (job.copyExt.isEmpty()) fileNameFor(job) else "${Naming.fileSafe(job.title.ifEmpty { Naming.stripExt(job.name) })}.${job.copyExt}"
 
     /** What the file on the phone should be called: the title, with the file's own extension. */
     fun fileNameFor(job: Job): String {
@@ -441,6 +457,11 @@ object Queue {
             .put("recording", RecordingService.currentJobId ?: JSONObject.NULL)
             .put("recovered", JSONArray(Library.recoveredReport()))
             .put("export", JSONObject(Library.exportSettings()))
+            .put("phoneCopy", JSONObject()
+                .put("on", Library.phoneCopy)
+                .put("supported", Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q)
+                .put("saved", store.all().count { it.origin == "recording" && it.copyUri.isNotEmpty() })
+                .put("failed", synchronized(store) { Library.phoneCopyFailed.size }))
             .put("analysis", JSONObject()
                 .put("on", Library.analyse)
                 .put("blocked", Library.analysisStage.unavailable() ?: JSONObject.NULL)
@@ -527,6 +548,7 @@ object Queue {
         notifyBatch = o.optBoolean("notifyBatch", true)
         livePreview = o.optBoolean("livePreview", false)
         Library.analyse = o.optBoolean("analyse", true)
+        Library.phoneCopy = o.optBoolean("phoneCopy", true)
     }
 
     private fun settingsJson(): JSONObject = JSONObject()
@@ -539,6 +561,7 @@ object Queue {
         .put("keepAudio", settings.keepAudio)
         .put("livePreview", livePreview)
         .put("analyse", Library.analyse)
+        .put("phoneCopy", Library.phoneCopy)
 
     /* ── the phone's library ── */
 

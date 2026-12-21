@@ -2,6 +2,10 @@ package app.scribe
 
 import android.content.ContentValues
 import android.content.Context
+import android.media.MediaCodec
+import android.media.MediaExtractor
+import android.media.MediaFormat
+import android.media.MediaMuxer
 import android.net.Uri
 import android.os.Build
 import android.os.Handler
@@ -11,6 +15,7 @@ import android.provider.MediaStore
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.nio.ByteBuffer
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -95,12 +100,142 @@ object Library {
             job.size = kept
             job.status = Status.WAITING
             job.copied = true
+            // Owed before transcription can finish and let the audio go.
+            if (phoneCopyWanted()) job.copyPending = true
             store.save(job)
         }
         Diag.log("record", "finished ${job.name}, ${job.durationMs / 1000}s, $kept bytes")
         Queue.runner.kick()
         TranscribeService.start(context)
         Queue.pageListener?.invoke()
+        if (job.copyPending) Thread({ saveToPhone(job) }, "scribe-phone-copy").apply { isDaemon = true }.start()
+    }
+
+    /* ══════════ a copy of every recording, as an ordinary audio file ══════════ */
+
+    /** Save every recording made in Scribe in Recordings/Scribe as well. On by default. */
+    @Volatile var phoneCopy = true
+
+    private fun phoneCopyWanted() = phoneCopy && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+
+    /** "Recordings" only takes audio from Android 12; before that, Music. */
+    private fun phoneFolder(): String =
+        (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) "Recordings" else "Music") + "/Scribe/"
+
+    /**
+     * Saves a recording made in Scribe as an ordinary audio file in
+     * Recordings/Scribe: playable in any app, found in Files, and kept
+     * whatever happens to Scribe — even if it is uninstalled. Made as an .m4a
+     * (it shows its length and can be skipped through in every player); if
+     * this phone cannot do that, the recording's own .aac file is copied
+     * instead. Once it exists, it is renamed with the recording, and moved
+     * into its subject's folder when it is named. Until it exists, the app
+     * keeps the recording's audio, and tries again at the next start.
+     */
+    @Synchronized
+    fun saveToPhone(job: Job) {
+        val src = store.source(job)
+        if (store.get(job.id) == null || !job.copyPending) return
+        if (job.copyUri.isNotEmpty() || !src.exists() || Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            settleCopy(job, ok = job.copyUri.isNotEmpty())
+            return
+        }
+        val tmp = File(app.cacheDir, "phone-copy-${job.id.take(8)}.m4a")
+        val m4a = runCatching { remuxToM4a(src, tmp) }.onFailure { Diag.log("copy", "m4a failed: ${it.message}") }.getOrDefault(false)
+        val file = if (m4a) tmp else src
+        val ext = if (m4a) "m4a" else "aac"
+        val base = job.title.ifEmpty { Naming.stripExt(job.name) }.ifEmpty { "Scribe" }
+        val name = Naming.fileSafe(base).ifEmpty { "Scribe" } + ".$ext"
+        val cr = app.contentResolver
+        val v = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+            put(MediaStore.MediaColumns.MIME_TYPE, if (m4a) "audio/mp4" else "audio/aac")
+            put(MediaStore.MediaColumns.RELATIVE_PATH, phoneFolder())
+            put(MediaStore.MediaColumns.IS_PENDING, 1)
+            put(MediaStore.MediaColumns.DATE_TAKEN, job.recordedAt.takeIf { it > 0 } ?: job.createdAt)
+        }
+        val uri = runCatching { cr.insert(MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), v) }
+            .onFailure { Diag.log("copy", "could not create ${phoneFolder()}$name: ${it.message}") }.getOrNull()
+        val ok = uri != null && runCatching {
+            cr.openOutputStream(uri)?.use { out -> file.inputStream().use { it.copyTo(out, 256 * 1024) } } != null
+        }.getOrDefault(false)
+        tmp.delete()
+        if (!ok) {
+            uri?.let { u -> runCatching { cr.delete(u, null, null) } }
+            Diag.log("copy", "could not save ${job.name} to ${phoneFolder()}; the app keeps its audio and tries again at the next start")
+            synchronized(store) { phoneCopyFailed.add(job.id) }
+            Queue.pageListener?.invoke()
+            return
+        }
+        runCatching { cr.update(uri!!, ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null) }
+        synchronized(store) {
+            job.copyUri = uri.toString()
+            job.copyExt = ext
+            phoneCopyFailed.remove(job.id)
+        }
+        Diag.log("copy", "saved ${phoneFolder()}$name")
+        settleCopy(job, ok = true)
+        // Named or renamed meanwhile: give the copy that name too.
+        if (job.title.isNotEmpty()) Queue.syncCopies()
+    }
+
+    /** Recordings whose copy could not be saved this time, for the screen to say so. */
+    val phoneCopyFailed: MutableSet<String> = HashSet()
+
+    /** The copy is made (or never will be): the app's own audio can go once transcribed. */
+    private fun settleCopy(job: Job, ok: Boolean) {
+        synchronized(store) {
+            if (store.get(job.id) == null) return
+            job.copyPending = false
+            store.save(job)
+            // Kept if the named copies still need it to make one.
+            val neededForCopy = Queue.organise.copies && job.copyUri.isEmpty()
+            if (job.status == Status.DONE && !Queue.settings.keepAudio && !neededForCopy) store.dropAudio(job)
+        }
+        if (ok) Queue.pageListener?.invoke()
+    }
+
+    /** The recording's AAC frames, unchanged, in an .m4a container. @return false if nothing usable came out. */
+    private fun remuxToM4a(src: File, out: File): Boolean {
+        out.delete()
+        val ex = MediaExtractor()
+        var mux: MediaMuxer? = null
+        var samples = 0
+        try {
+            ex.setDataSource(src.absolutePath)
+            val track = (0 until ex.trackCount).firstOrNull {
+                ex.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true
+            } ?: return false
+            ex.selectTrack(track)
+            val m = MediaMuxer(out.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            mux = m
+            val t = m.addTrack(ex.getTrackFormat(track))
+            m.start()
+            val buf = ByteBuffer.allocate(64 * 1024)
+            val info = MediaCodec.BufferInfo()
+            while (true) {
+                buf.clear()
+                val n = ex.readSampleData(buf, 0)
+                if (n < 0) break
+                info.set(0, n, ex.sampleTime.coerceAtLeast(0), MediaCodec.BUFFER_FLAG_KEY_FRAME)
+                m.writeSampleData(t, buf, info)
+                samples++
+                ex.advance()
+            }
+            m.stop()
+        } finally {
+            runCatching { mux?.release() }
+            ex.release()
+        }
+        // A sound file at least a third the size of the original, that opens and has a length.
+        if (samples == 0 || out.length() < src.length() / 3) return false
+        return runCatching {
+            val check = MediaExtractor()
+            try {
+                check.setDataSource(out.absolutePath)
+                check.trackCount > 0 && check.getTrackFormat(0).let { !it.containsKey(MediaFormat.KEY_DURATION) || it.getLong(MediaFormat.KEY_DURATION) > 0 }
+            } finally { check.release() }
+        }.getOrDefault(false)
     }
 
     /** Recordings got back since the app started, for the page to announce once. */
@@ -125,11 +260,19 @@ object Library {
                 recovered.add(JSONObject().put("id", j.id).put("title", j.displayTitle()).put("durationMs", j.durationMs).put("kind", "interrupted"))
             }
         }
+        if (phoneCopyWanted()) synchronized(store) {
+            for (j in jobs) { j.copyPending = true; store.save(j) }
+        }
         if (jobs.isNotEmpty()) {
             TranscribeService.notifyRecovered(context, jobs.size, jobs.sumOf { it.durationMs })
             Queue.runner.kick()
         }
-        Thread({ recoverOldPieces(context) }, "scribe-recover").apply { isDaemon = true }.start()
+        Thread({
+            // Copies not made last time — the app was closed mid-copy, or the phone refused.
+            val owed = synchronized(store) { store.all().filter { it.copyPending && it.status != Status.RECORDING } }
+            for (j in owed) if (phoneCopyWanted()) saveToPhone(j) else settleCopy(j, ok = false)
+            recoverOldPieces(context)
+        }, "scribe-recover").apply { isDaemon = true }.start()
     }
 
     /**
@@ -317,7 +460,7 @@ object Library {
             store.save(job)
             Queue.touchLibrary()
         }
-        if (Queue.organise.copies) Thread { Queue.syncCopies() }.start()
+        Thread { Queue.syncCopies() }.start()
         scheduleExport()
         return true
     }

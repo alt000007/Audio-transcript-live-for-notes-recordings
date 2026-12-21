@@ -31,6 +31,14 @@ same session can be exported together.
   into the transcription queue — *Waiting*, then *Transcribing 40%*, then
   *Done* — with no Groq key needed to record. Without a key it waits in the
   list and is transcribed once you add one.
+- **A copy of every recording is saved as an ordinary audio file** in the
+  phone's `Recordings/Scribe` folder the moment you stop (`.m4a`; `Music/Scribe`
+  before Android 12). It plays in any app, shows in Files, and stays even if
+  Scribe is uninstalled or a transcript is deleted. It is renamed with the
+  recording, and moved into `Recordings/Scribe/<subject>/` once it is named.
+  Until it is saved, Scribe keeps its own copy of the audio; if saving fails,
+  it tries again at the next start. Settings › *Save every recording as an
+  audio file in Recordings/Scribe* (on by default).
 - If Scribe is closed, killed, crashes or the phone switches off while
   recording, **the next start finishes the file off at its last complete frame
   and transcribes it**, and says so (*A recording was recovered: Scribe
@@ -254,7 +262,8 @@ name, so sharing that recording again transcribes it once more.
 | What | Where |
 |---|---|
 | Copied audio, queue, job states, each part's text | `/data/data/app.scribe/files/jobs/` (app-private). `order.json` is the queue; `<job>/job.json` its state; `<job>/chunks/cN.json` each part's transcript; `<job>/result.json` the finished one. Every write goes to a temp file and is renamed over the old one. Audio copies are deleted once a file is done (unless *Keep the app's copy* is on). |
-| Recordings made in Scribe | `files/jobs/<job>/source.aac`, written as it records; deleted once transcribed (unless *Keep the app's copy* is on) |
+| Recordings made in Scribe | `files/jobs/<job>/source.aac`, written as it records; deleted once transcribed and copied to the phone (unless *Keep the app's copy* is on) |
+| A copy of each recording made in Scribe | `Recordings/Scribe/` (then `Recordings/Scribe/<subject>/` once named), as `.m4a` — yours, kept whatever happens to Scribe |
 | Summary and key points | `files/jobs/<job>/notes.json` (also notes made or edited in the app) |
 | Recordings, notes, edits | The app's IndexedDB (`scribe-db`), kept in step with `files/jobs`, which is the copy exports are made from and the list is rebuilt from |
 | Automatic export | The folder you chose (Settings › Automatic export) |
@@ -320,6 +329,10 @@ and speed in the queue, so you can compare on your phone.
 - Automatic export: off until you choose a folder; then `.md` and `.txt`,
   plus one file per study session; oldest first. Written 4 seconds after the
   last change, so a burst of changes writes once.
+- Every recording made in Scribe also saved to `Recordings/Scribe`: on. Saved
+  as `.m4a` (same audio, repackaged, no quality lost) because players show its
+  length and can skip through it; if a phone cannot repackage it, the `.aac`
+  itself is copied. Deleting a transcript in Scribe leaves that file alone.
 - Recording format: 16 kHz mono AAC at 32 kbps in ADTS (`.aac`), about 14 MB
   an hour; ADTS because a file cut off at any point is still readable, where
   an `.m4a` is unreadable until it is closed properly.

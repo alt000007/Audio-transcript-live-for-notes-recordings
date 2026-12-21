@@ -23,6 +23,7 @@ function fakeApp() {
   const snap = () => JSON.stringify({
     jobs: S.jobs, hiddenWaiting: 0, organise: { name: false, namesVersion: S.namesVersion }, settings: S.settings,
     recording: S.recording, recovered: S.recovered, export: S.export, analysis: { on: true, blocked: null, pending: 0, failed: 0 },
+    phoneCopy: { on: true, supported: true, saved: 3, failed: 0 },
   })
   window.__push = () => window.__scribeQueue && window.__scribeQueue(JSON.parse(snap()))
   // Two transcriptions the app has, one of which this page's storage has lost.
@@ -127,11 +128,13 @@ await page.tap('#tab-notes')
 const recRow = page.locator('#saved .sess', { hasText: 'Lezione di prova' })
 assert(await recRow.locator('.pill', { hasText: 'Recording' }).count() === 1, 'recording not listed as recording')
 console.log('2. while recording:', (await recRow.innerText()).replace(/\s+/g, ' '))
+await page.waitForTimeout(1700)   // a real recording, not a mis-tap
 await recRow.locator('[data-job="stop"]').tap()
 await page.waitForTimeout(120)
 assert((await calls()).some((x) => x[0] === 'stopRecording'), 'Stop in the list did not stop')
 assert(await recRow.locator('.pill', { hasText: 'Waiting' }).count() === 1, 'stopped recording not waiting to be transcribed')
 assert(!(await page.evaluate(() => savedRows.some((r) => r.title === 'Lezione di prova'))), 'the live preview was saved as if it were the transcript')
+assert(/Recording saved.*Recordings\/Scribe/s.test(await page.textContent('#alerts')), 'not told the audio is also in Recordings/Scribe')
 // The app transcribes it.
 await page.evaluate(() => { const j = __S.jobs.find((x) => x.id === 'rec1'); Object.assign(j, { status: 'processing', chunksDone: 1, chunksTotal: 2, prepared: true }); __push() })
 await page.waitForTimeout(80)
@@ -256,6 +259,11 @@ assert((await calls()).some((x) => x[0] === 'shareLatestExport'), 'Share latest 
 await page.locator('#q-analyse').uncheck()
 let qs = JSON.parse((await calls()).filter((x) => x[0] === 'setQueueSettings').pop()[1])
 assert(qs.analyse === false && qs.notifyReady === true && qs.livePreview === false, 'settings wrong: ' + JSON.stringify(qs))
+await page.locator('#q-phonecopy').uncheck()
+qs = JSON.parse((await calls()).filter((x) => x[0] === 'setQueueSettings').pop()[1])
+assert(qs.phoneCopy === false, 'the Recordings/Scribe switch did not reach the app')
+assert(/3 saved so far/.test(await page.textContent('#q-phonecopy-v')), 'how many are saved is not shown')
+await page.locator('#q-phonecopy').check()
 await page.tap('#q-analyse-all')
 assert((await calls()).some((x) => x[0] === 'analyseAll'), 'Summarise older recordings did nothing')
 assert(/2 recordings<\/strong> will be summarised|2 recordings will be summarised/.test(await page.innerHTML('#alerts')), 'no word on how many')
